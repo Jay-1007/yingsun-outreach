@@ -1,0 +1,1004 @@
+import io
+import json
+import mimetypes
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import openpyxl
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from openpyxl.styles import Alignment, Font, PatternFill
+from pydantic import BaseModel
+
+from .ai_engine import (
+    analyze_own_website,
+    analyze_product_catalog_media,
+    translate_chinese_to_customer_lang,
+)
+from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
+from .customs import parse_customs_file
+from .database import (
+    add_log,
+    get_active_product,
+    get_all_settings,
+    get_conn,
+    get_setting,
+    init_db,
+    is_domain_or_company_duplicate,
+    now_str,
+    row_to_dict,
+    rows_to_list,
+    today_str,
+    update_settings,
+)
+from .mailer import (
+    clean_app_password,
+    render_account_placeholders,
+    reset_daily_counters_if_needed,
+    send_email_via_account,
+    send_webhook_notification,
+    verify_mail_account,
+)
+from .updater import apply_online_update, check_for_updates
+from .worker import worker
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    reset_daily_counters_if_needed()
+    worker.start()
+    yield
+    await worker.shutdown()
+
+
+app = FastAPI(title="外贸AI拓客桌面端", lifespan=lifespan)
+
+FRONTEND_DIR = APP_ROOT / "frontend"
+
+
+class TaskStartReq(BaseModel):
+    mode: str = "google_web"
+    prompt: str
+
+
+class AutopilotToggleReq(BaseModel):
+    enabled: bool
+
+
+class ProductUpdateReq(BaseModel):
+    name: str
+    brand_name: str = ""
+    own_website: str = ""
+    contact_whatsapp: str = ""
+    category_en: str = ""
+    selling_points: str = ""
+    target_countries: List[str] = []
+    hook_strategy: str = ""
+    sender_signature: str = ""
+    exclude_keywords: str = ""
+    followup_days: int = 5
+
+
+class WebsiteAnalyzeReq(BaseModel):
+    website_url: str
+
+
+class LeadUpdateReq(BaseModel):
+    email: Optional[str] = None
+    subject: Optional[str] = None
+    body_foreign: Optional[str] = None
+    grade: Optional[str] = None
+    status: Optional[str] = None
+
+
+class MailAccountReq(BaseModel):
+    email: str
+    app_password: str
+    display_name: str = ""
+    sender_person_name: str = "Jay"
+    sender_title: str = "Export Manager"
+    product_id: int = 0
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+    daily_limit: int = 15
+    min_interval_min: int = 12
+    max_interval_min: int = 25
+    enabled: int = 1
+
+
+class TranslateReq(BaseModel):
+    chinese_text: str
+
+
+class WebhookTestReq(BaseModel):
+    webhook_url: str
+    webhook_type: str = "feishu"
+
+
+class UpdateApplyReq(BaseModel):
+    download_zip_url: str
+
+
+# ==================== 1. 概览与全局状态 ====================
+
+@app.get("/api/overview")
+async def api_overview():
+    reset_daily_counters_if_needed()
+    active_prod = get_active_product()
+    pid = active_prod.get("id", 1)
+
+    with get_conn() as conn:
+        products = rows_to_list(
+            conn.execute("SELECT id, name, brand_name, is_active FROM products ORDER BY id ASC").fetchall()
+        )
+        accounts = rows_to_list(
+            conn.execute(
+                """
+                SELECT m.id, m.email, m.display_name, m.sender_person_name, m.sender_title,
+                       m.product_id, COALESCE(p.name, '全部通用') AS product_name,
+                       m.daily_limit, m.min_interval_min, m.max_interval_min,
+                       m.sent_today, m.last_sent_at, m.enabled, m.status_note
+                FROM mail_accounts m
+                LEFT JOIN products p ON m.product_id = p.id
+                ORDER BY m.id ASC
+                """
+            ).fetchall()
+        )
+
+        total_sites = conn.execute("SELECT COUNT(*) AS c FROM leads WHERE product_id = ?", (pid,)).fetchone()["c"]
+        grade_ab = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade IN ('A', 'B')", (pid,)
+        ).fetchone()["c"]
+        grade_a = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade = 'A'", (pid,)
+        ).fetchone()["c"]
+        grade_b = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade = 'B'", (pid,)
+        ).fetchone()["c"]
+        filtered_c = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND (grade = 'C' OR status IN ('filtered', 'blacklisted'))",
+            (pid,),
+        ).fetchone()["c"]
+        queued_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND status = 'queued'", (pid,)
+        ).fetchone()["c"]
+        replied_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied'"
+        ).fetchone()["c"]
+        unread_replies = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied' AND unread_reply = 1"
+        ).fetchone()["c"]
+
+        logs = rows_to_list(
+            conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT 30").fetchall()
+        )
+
+    enabled_accs = [a for a in accounts if a["enabled"] == 1 and a["product_id"] in (0, pid)]
+    sent_today_sum = sum(int(a["sent_today"] or 0) for a in enabled_accs)
+    daily_cap_sum = sum(int(a["daily_limit"] or 0) for a in enabled_accs)
+
+    settings = get_all_settings()
+    ver = get_local_version_info()
+
+    return {
+        "version": ver.get("version", "1.1.0"),
+        "data_dir": str(DATA_DIR),
+        "autopilot_enabled": settings.get("autopilot_enabled") == "1",
+        "worker_stage": worker.current_stage,
+        "primary_model": settings.get("primary_model", "gemini-4-hydrogen"),
+        "has_gemini_key": bool(settings.get("gemini_api_key", "").strip()),
+        "has_serper_key": bool(settings.get("serper_api_key", "").strip()),
+        "active_product": active_prod,
+        "products": products,
+        "stats": {
+            "total_sites": total_sites,
+            "grade_ab": grade_ab,
+            "grade_a": grade_a,
+            "grade_b": grade_b,
+            "filtered_c": filtered_c,
+            "queued_cnt": queued_cnt,
+            "sent_today": sent_today_sum,
+            "daily_cap": daily_cap_sum,
+            "online_accounts": len(enabled_accs),
+            "replied_total": replied_total,
+            "unread_replies": unread_replies,
+        },
+        "accounts": accounts,
+        "logs": logs,
+    }
+
+
+@app.post("/api/autopilot/toggle")
+async def api_toggle_autopilot(req: AutopilotToggleReq):
+    update_settings({"autopilot_enabled": "1" if req.enabled else "0"})
+    worker.sync_sleep_prevention()
+    add_log("总开关", "已开启全自动后台运行（防电脑休眠保活已同步生效）" if req.enabled else "已暂停全自动后台运行", "info")
+    return {"ok": True, "autopilot_enabled": req.enabled}
+
+
+# ==================== 2. 产品线管理 + AI 自动读图册/读官网 ====================
+
+@app.get("/api/products")
+async def api_list_products():
+    with get_conn() as conn:
+        rows = rows_to_list(conn.execute("SELECT * FROM products ORDER BY id ASC").fetchall())
+    for r in rows:
+        try:
+            r["target_countries_list"] = json.loads(r.get("target_countries") or "[]")
+        except Exception:
+            r["target_countries_list"] = []
+    return {"products": rows}
+
+
+@app.post("/api/products")
+async def api_create_product(req: ProductUpdateReq):
+    with get_conn() as conn:
+        conn.execute("UPDATE products SET is_active = 0")
+        cur = conn.execute(
+            """
+            INSERT INTO products (
+                name, brand_name, own_website, contact_whatsapp, category_en,
+                selling_points, target_countries, hook_strategy, sender_signature,
+                exclude_keywords, followup_days, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                req.name.strip(),
+                req.brand_name.strip(),
+                req.own_website.strip(),
+                req.contact_whatsapp.strip(),
+                req.category_en.strip(),
+                req.selling_points.strip(),
+                json.dumps(req.target_countries, ensure_ascii=False),
+                req.hook_strategy.strip(),
+                req.sender_signature.strip(),
+                req.exclude_keywords.strip(),
+                req.followup_days,
+                now_str(),
+            ),
+        )
+        new_id = cur.lastrowid
+    add_log("产品切换", f"新建并切换至独立业务线：{req.name}", "info")
+    return {"ok": True, "id": new_id}
+
+
+@app.put("/api/products/{prod_id}")
+async def api_update_product(prod_id: int, req: ProductUpdateReq):
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE products SET
+                name = ?, brand_name = ?, own_website = ?, contact_whatsapp = ?,
+                category_en = ?, selling_points = ?, target_countries = ?,
+                hook_strategy = ?, sender_signature = ?, exclude_keywords = ?, followup_days = ?
+            WHERE id = ?
+            """,
+            (
+                req.name.strip(),
+                req.brand_name.strip(),
+                req.own_website.strip(),
+                req.contact_whatsapp.strip(),
+                req.category_en.strip(),
+                req.selling_points.strip(),
+                json.dumps(req.target_countries, ensure_ascii=False),
+                req.hook_strategy.strip(),
+                req.sender_signature.strip(),
+                req.exclude_keywords.strip(),
+                req.followup_days,
+                prod_id,
+            ),
+        )
+    add_log("产品配置", f"已保存【{req.name}】的产品档案与独立落款模板", "info")
+    return {"ok": True}
+
+
+@app.post("/api/products/{prod_id}/activate")
+async def api_activate_product(prod_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT name FROM products WHERE id = ?", (prod_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "产品不存在")
+        conn.execute("UPDATE products SET is_active = 0")
+        conn.execute("UPDATE products SET is_active = 1 WHERE id = ?", (prod_id,))
+    return {"ok": True, "name": row["name"]}
+
+
+@app.post("/api/products/{prod_id}/analyze_catalog")
+async def api_analyze_product_catalog(prod_id: int, file: UploadFile = File(...)):
+    """上传 PDF 产品图册或产品图片，由 Gemini 4 Hydrogen 视觉阅读自动生成产品卖点并存为默认目录附件"""
+    raw_bytes = await file.read()
+    fname = Path(file.filename or "catalog.pdf").name
+    ext = Path(fname).suffix.lower()
+
+    mime_map = {
+        ".pdf": "application/pdf",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+    mime_type = mime_map.get(ext) or mimetypes.guess_type(fname)[0] or "application/pdf"
+    if mime_type not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
+        raise HTTPException(400, "请上传 PDF 图册 (.pdf) 或高清产品图 (.jpg / .png / .webp)")
+
+    saved_path = UPLOADS_DIR / f"catalog_p{prod_id}_{fname}"
+    saved_path.write_bytes(raw_bytes)
+
+    if ext == ".pdf" and prod_id > 0:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE products SET catalog_pdf_path = ?, catalog_pdf_name = ? WHERE id = ?",
+                (str(saved_path), fname, prod_id),
+            )
+
+    try:
+        parsed = await analyze_product_catalog_media(raw_bytes, mime_type=mime_type, filename=fname)
+    except Exception as exc:
+        raise HTTPException(500, f"AI 解析产品图册失败: {exc}")
+
+    add_log("图册解析", f"成功解析《{fname}》，已自动提炼产品卖点" + ("并设为回信默认目录附件" if ext == ".pdf" else ""), "success")
+    return {
+        "ok": True,
+        "catalog_saved_name": fname if ext == ".pdf" else "",
+        "analysis": parsed,
+    }
+
+
+@app.post("/api/products/analyze_website")
+async def api_analyze_own_site(req: WebsiteAnalyzeReq):
+    url = req.website_url.strip()
+    if not url:
+        raise HTTPException(400, "请输入我方官网网址")
+    try:
+        res = await analyze_own_website(url)
+    except Exception as exc:
+        raise HTTPException(500, f"读取官网失败: {exc}")
+    add_log("官网读取", f"已从官网 {url} 自动提取产品系列与卖点", "success")
+    return {"ok": True, "analysis": res}
+
+
+# ==================== 3. 发起 Google 全球 / 地图拓客任务 ====================
+
+@app.post("/api/tasks/start")
+async def api_start_search_task(req: TaskStartReq):
+    gemini_key = get_setting("gemini_api_key", "").strip()
+    serper_key = get_setting("serper_api_key", "").strip()
+    if not gemini_key or not serper_key:
+        missing = []
+        if not gemini_key:
+            missing.append("Gemini API Key")
+        if not serper_key:
+            missing.append("Serper 谷歌搜索 Key")
+        raise HTTPException(400, f"请先前往【系统设置】填入 {' 和 '.join(missing)}")
+
+    prod = get_active_product()
+    prompt_txt = req.prompt.strip()
+    if not prompt_txt:
+        raise HTTPException(400, "请输入拓客需求描述")
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO search_tasks (product_id, mode, user_prompt, status, created_at)
+            VALUES (?, ?, ?, 'pending', ?)
+            """,
+            (prod["id"], req.mode, prompt_txt, now_str()),
+        )
+        tid = cur.lastrowid
+
+    update_settings({"autopilot_enabled": "1"})
+    worker.sync_sleep_prevention()
+    mode_cn = "Google 地图拓客" if req.mode == "google_maps" else "Google 全球拓客"
+    add_log("启动任务", f"【{prod['name']}】新建{mode_cn}任务：{prompt_txt[:60]}", "info")
+    return {"ok": True, "task_id": tid}
+
+
+# ==================== 4. 海关老数据 Excel / CSV 导入与查询 ====================
+
+@app.post("/api/customs/upload")
+async def api_upload_customs(file: UploadFile = File(...)):
+    raw_bytes = await file.read()
+    fname = file.filename or "customs.xlsx"
+    try:
+        parsed = parse_customs_file(raw_bytes, fname)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+    prod = get_active_product()
+    records = parsed.get("records") or []
+    if not records:
+        raise HTTPException(400, "表格中未识别到有效公司记录")
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO customs_batches (
+                product_id, filename, total_rows, unique_companies,
+                processed_count, filtered_invalid, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)
+            """,
+            (
+                prod["id"],
+                fname,
+                parsed["total_rows"],
+                parsed["unique_count"],
+                parsed["skipped_logistics"],
+                parsed["skipped_logistics"],
+                now_str(),
+            ),
+        )
+        batch_id = cur.lastrowid
+
+        added_to_pipeline = 0
+        for rec in records:
+            if rec["pre_filtered"] == "1":
+                conn.execute(
+                    """
+                    INSERT INTO leads (
+                        product_id, batch_id, company_name, country, source,
+                        raw_snippet, grade, grade_reason, status, created_at
+                    ) VALUES (?, ?, ?, ?, 'customs_excel', ?, 'C', ?, 'filtered', ?)
+                    """,
+                    (
+                        prod["id"],
+                        batch_id,
+                        rec["company_name"],
+                        rec["country"],
+                        rec["goods_desc"],
+                        f"已过滤 ({rec['filter_reason']})",
+                        now_str(),
+                    ),
+                )
+                continue
+
+            dom = rec.get("domain") or ""
+            if dom and is_domain_or_company_duplicate(dom, rec["company_name"], int(prod["id"])):
+                conn.execute(
+                    """
+                    INSERT INTO leads (
+                        product_id, batch_id, company_name, domain, website, country,
+                        source, grade, grade_reason, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'customs_excel', 'C', '当前产品线已存在该客户域名，自动跳过', 'filtered', ?)
+                    """,
+                    (prod["id"], batch_id, rec["company_name"], dom, rec["website"], rec["country"], now_str()),
+                )
+                conn.execute(
+                    "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                    (batch_id,),
+                )
+                continue
+
+            init_status = "discovered" if dom else "customs_need_web"
+            conn.execute(
+                """
+                INSERT INTO leads (
+                    product_id, batch_id, company_name, domain, website, email,
+                    country, source, raw_snippet, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'customs_excel', ?, ?, ?)
+                """,
+                (
+                    prod["id"],
+                    batch_id,
+                    rec["company_name"],
+                    dom,
+                    rec["website"],
+                    rec["email"],
+                    rec["country"],
+                    f"海关原表商品: {rec['goods_desc']}" if rec["goods_desc"] else "海关老数据导入",
+                    init_status,
+                    now_str(),
+                ),
+            )
+            added_to_pipeline += 1
+
+    update_settings({"autopilot_enabled": "1"})
+    worker.sync_sleep_prevention()
+    add_log(
+        "海关导入",
+        f"导入《{fname}》共 {parsed['total_rows']} 行：去重后 {parsed['unique_count']} 家，秒筛货代 {parsed['skipped_logistics']} 家，{added_to_pipeline} 家进入联网核验队列",
+        "success",
+    )
+    return {"ok": True, "batch_id": batch_id, "added": added_to_pipeline, "summary": parsed}
+
+
+@app.get("/api/customs/data")
+async def api_get_customs_data():
+    prod = get_active_product()
+    with get_conn() as conn:
+        batches = rows_to_list(
+            conn.execute(
+                "SELECT * FROM customs_batches WHERE product_id = ? ORDER BY id DESC LIMIT 10",
+                (prod["id"],),
+            ).fetchall()
+        )
+        leads = rows_to_list(
+            conn.execute(
+                """
+                SELECT id, company_name, country, domain, website, email, phone_whatsapp,
+                       grade, score, grade_reason, status, created_at
+                FROM leads
+                WHERE product_id = ? AND source = 'customs_excel'
+                ORDER BY id DESC LIMIT 150
+                """,
+                (prod["id"],),
+            ).fetchall()
+        )
+    return {"batches": batches, "leads": leads}
+
+
+# ==================== 5. 客户管理、手动操作与导出 Excel ====================
+
+@app.get("/api/leads")
+async def api_list_leads(
+    grade: str = Query("A"),
+    q: str = Query(""),
+):
+    prod = get_active_product()
+    pid = prod["id"]
+    sql = "SELECT * FROM leads WHERE product_id = ?"
+    params: List[Any] = [pid]
+
+    if grade == "A":
+        sql += " AND grade = 'A'"
+    elif grade == "B":
+        sql += " AND grade = 'B'"
+    elif grade == "C":
+        sql += " AND (grade = 'C' OR status IN ('filtered', 'blacklisted'))"
+    elif grade == "PENDING":
+        sql += " AND status IN ('customs_need_web', 'discovered', 'scraped')"
+
+    if q.strip():
+        like = f"%{q.strip()}%"
+        sql += " AND (company_name LIKE ? OR domain LIKE ? OR email LIKE ? OR country LIKE ?)"
+        params.extend([like, like, like, like])
+
+    sql += " ORDER BY score DESC, id DESC LIMIT 250"
+    with get_conn() as conn:
+        items = rows_to_list(conn.execute(sql, params).fetchall())
+    return {"leads": items}
+
+
+@app.put("/api/leads/{lead_id}")
+async def api_update_lead(lead_id: int, req: LeadUpdateReq):
+    fields = []
+    vals: List[Any] = []
+    for k in ("email", "subject", "body_foreign", "grade", "status"):
+        v = getattr(req, k)
+        if v is not None:
+            fields.append(f"{k} = ?")
+            vals.append(v)
+    if not fields:
+        return {"ok": True}
+    vals.append(lead_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE leads SET {', '.join(fields)} WHERE id = ?", vals)
+    return {"ok": True}
+
+
+@app.post("/api/leads/{lead_id}/send_now")
+async def api_send_lead_immediately(lead_id: int):
+    with get_conn() as conn:
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+        if not lead:
+            raise HTTPException(404, "客户不存在")
+        if not lead.get("email") or not lead.get("body_foreign"):
+            raise HTTPException(400, "该客户尚无有效邮箱或开发信正文")
+        pid = int(lead.get("product_id") or 0)
+        acc = row_to_dict(
+            conn.execute(
+                "SELECT * FROM mail_accounts WHERE enabled = 1 AND product_id IN (0, ?) ORDER BY CASE WHEN product_id = ? THEN 0 ELSE 1 END, sent_today ASC LIMIT 1",
+                (pid, pid),
+            ).fetchone()
+        )
+    if not acc:
+        raise HTTPException(400, "当前业务线尚未绑定可用的发信邮箱，请先在【系统设置】中添加 Gmail")
+
+    prod = get_active_product()
+    next_follow = (datetime.now() + timedelta(days=int(prod.get("followup_days") or 5))).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        msg_id = await send_email_via_account(
+            acc,
+            to_email=lead["email"],
+            subject=lead["subject"],
+            body_text=lead["body_foreign"],
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"发送失败: {exc}")
+
+    rendered_sent = render_account_placeholders(lead["body_foreign"], acc)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE leads SET
+                status = 'sent_1', assigned_account_id = ?, first_message_id = ?,
+                last_sent_at = ?, next_action_at = ?
+            WHERE id = ?
+            """,
+            (acc["id"], msg_id, now_str(), next_follow, lead_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
+            VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lead_id, acc["id"], acc["email"], lead["email"],
+                lead["subject"], rendered_sent, lead.get("body_cn", ""), msg_id, now_str(),
+            ),
+        )
+    add_log("手动发信", f"已通过 {acc['email']} ({acc.get('sender_person_name', 'Jay')}) 向 {lead['company_name']} 发送开发信", "success")
+    return {"ok": True, "via": acc["email"]}
+
+
+@app.get("/api/leads/export")
+async def api_export_leads_excel():
+    prod = get_active_product()
+    with get_conn() as conn:
+        rows = rows_to_list(
+            conn.execute(
+                "SELECT * FROM leads WHERE product_id = ? AND grade IN ('A', 'B') ORDER BY grade ASC, score DESC",
+                (prod["id"],),
+            ).fetchall()
+        )
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f"{prod['name']}精准客户池"
+
+    headers = [
+        "客户等级", "评分", "公司名称", "国家", "母语语种", "官方网站",
+        "有效邮箱", "邮箱角色", "电话 / WhatsApp", "负责人",
+        "AI背调分级原因", "跟进状态", "开发信标题", "创建时间",
+    ]
+    ws.append(headers)
+
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    status_map = {
+        "queued": "排队待发",
+        "standby_b": "B级备选",
+        "sent_1": "已发第1封",
+        "sent_2": "已发跟进信",
+        "replied": "客户已回信",
+    }
+    role_map = {"buyer": "采购/决策人", "colleague": "销售/同事(求引荐)", "general": "公司总机"}
+
+    for r in rows:
+        ws.append(
+            [
+                f"{r.get('grade', '')}级",
+                r.get("score", 0),
+                r.get("company_name", ""),
+                r.get("country", ""),
+                r.get("language", ""),
+                r.get("website", ""),
+                r.get("email", ""),
+                role_map.get(r.get("email_role", ""), "公用邮箱"),
+                r.get("phone_whatsapp", ""),
+                r.get("contact_person", ""),
+                r.get("grade_reason", ""),
+                status_map.get(r.get("status", ""), r.get("status", "")),
+                r.get("subject", ""),
+                r.get("created_at", ""),
+            ]
+        )
+
+    for col in ws.columns:
+        max_len = max(len(str(c.value or "")) for c in col)
+        ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 4, 12), 45)
+
+    fname = f"{prod['name']}_客户名单_{today_str()}.xlsx"
+    save_path = EXPORTS_DIR / fname
+    wb.save(str(save_path))
+
+    buf = io.BytesIO(save_path.read_bytes())
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="leads_{today_str()}.xlsx"'},
+    )
+
+
+# ==================== 6. 客户回信收件箱与人工介入回复 ====================
+
+@app.get("/api/inbox")
+async def api_list_inbox():
+    with get_conn() as conn:
+        leads = rows_to_list(
+            conn.execute(
+                """
+                SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
+                       p.name AS product_line_name, p.catalog_pdf_name
+                FROM leads l
+                LEFT JOIN mail_accounts m ON l.assigned_account_id = m.id
+                LEFT JOIN products p ON l.product_id = p.id
+                WHERE l.status = 'replied'
+                ORDER BY l.replied_at DESC, l.id DESC
+                """
+            ).fetchall()
+        )
+    return {"threads": leads}
+
+
+@app.get("/api/inbox/{lead_id}/thread")
+async def api_get_thread(lead_id: int):
+    with get_conn() as conn:
+        conn.execute("UPDATE leads SET unread_reply = 0 WHERE id = ?", (lead_id,))
+        lead = row_to_dict(
+            conn.execute(
+                """
+                SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
+                       p.name AS product_line_name, p.catalog_pdf_name, p.catalog_pdf_path
+                FROM leads l
+                LEFT JOIN mail_accounts m ON l.assigned_account_id = m.id
+                LEFT JOIN products p ON l.product_id = p.id
+                WHERE l.id = ?
+                """,
+                (lead_id,),
+            ).fetchone()
+        )
+        if not lead:
+            raise HTTPException(404, "会话不存在")
+        msgs = rows_to_list(
+            conn.execute("SELECT * FROM messages WHERE lead_id = ? ORDER BY id ASC", (lead_id,)).fetchall()
+        )
+    return {"lead": lead, "messages": msgs}
+
+
+@app.post("/api/inbox/poll_now")
+async def api_poll_inbox_now():
+    count = await worker.poll_all_inboxes_once()
+    return {"ok": True, "new_replies": count}
+
+
+@app.post("/api/inbox/{lead_id}/translate")
+async def api_translate_reply(lead_id: int, req: TranslateReq):
+    if not req.chinese_text.strip():
+        raise HTTPException(400, "请先在输入框中写下中文回复大意")
+    with get_conn() as conn:
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+        if not lead:
+            raise HTTPException(404, "客户不存在")
+        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or get_active_product()
+        acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (lead.get("assigned_account_id") or 0,)).fetchone())
+    person_name = (acc.get("sender_person_name") if acc else None) or "Jay"
+    try:
+        res = await translate_chinese_to_customer_lang(req.chinese_text.strip(), lead, prod, sender_person_name=person_name)
+        return {"ok": True, **res}
+    except Exception as exc:
+        raise HTTPException(500, f"翻译失败: {exc}")
+
+
+@app.post("/api/inbox/{lead_id}/reply")
+async def api_send_manual_reply(
+    lead_id: int,
+    to_email: str = Form(...),
+    subject: str = Form(...),
+    body_text: str = Form(...),
+    use_default_catalog: str = Form("0"),
+    attachment: Optional[UploadFile] = File(None),
+):
+    with get_conn() as conn:
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+        if not lead:
+            raise HTTPException(404, "客户不存在")
+        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or {}
+        acc_id = int(lead.get("assigned_account_id") or 0)
+        if acc_id > 0:
+            acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone())
+        else:
+            acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 LIMIT 1").fetchone())
+
+        last_in = conn.execute(
+            "SELECT message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+            (lead_id,),
+        ).fetchone()
+
+    if not acc:
+        raise HTTPException(400, "未找到可用的发信邮箱账号")
+
+    att_paths: List[Path] = []
+    att_names: List[str] = []
+    if attachment and attachment.filename:
+        safe_name = Path(attachment.filename).name
+        target_p = ATTACHMENTS_DIR / f"{lead_id}_{safe_name}"
+        target_p.write_bytes(await attachment.read())
+        att_paths.append(target_p)
+        att_names.append(safe_name)
+    elif use_default_catalog == "1" and prod.get("catalog_pdf_path"):
+        cat_p = Path(prod["catalog_pdf_path"])
+        if cat_p.exists():
+            att_paths.append(cat_p)
+            att_names.append(prod.get("catalog_pdf_name") or cat_p.name)
+
+    reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
+    subj = subject.strip()
+    if not subj.lower().startswith("re:"):
+        subj = f"Re: {subj}"
+
+    try:
+        msg_id = await send_email_via_account(
+            acc,
+            to_email=to_email.strip(),
+            subject=subj,
+            body_text=body_text,
+            in_reply_to=reply_hdr,
+            attachment_paths=att_paths,
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"回复邮件发送失败: {exc}")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO messages (
+                lead_id, account_id, direction, sender, recipient,
+                subject, body_original, attachments_json, message_id_header, created_at
+            ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lead_id, acc["id"], acc["email"], to_email.strip(),
+                subj, render_account_placeholders(body_text, acc), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
+            ),
+        )
+    add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")
+    return {"ok": True, "via": acc["email"]}
+
+
+# ==================== 7. 多邮箱池、系统设置与在线更新 ====================
+
+@app.get("/api/accounts")
+async def api_list_accounts():
+    reset_daily_counters_if_needed()
+    with get_conn() as conn:
+        rows = rows_to_list(
+            conn.execute(
+                """
+                SELECT m.*, COALESCE(p.name, '全部产品通用') AS product_name
+                FROM mail_accounts m
+                LEFT JOIN products p ON m.product_id = p.id
+                ORDER BY m.id ASC
+                """
+            ).fetchall()
+        )
+    for r in rows:
+        r.pop("app_password", None)
+    return {"accounts": rows}
+
+
+@app.post("/api/accounts")
+async def api_add_account(req: MailAccountReq):
+    em = req.email.strip().lower()
+    pwd = clean_app_password(req.app_password)
+    if not em or not pwd:
+        raise HTTPException(400, "请填写邮箱地址与应用专用密码")
+
+    person = req.sender_person_name.strip() or "Jay"
+    disp = req.display_name.strip() or person
+
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO mail_accounts (
+                    email, app_password, display_name, sender_person_name, sender_title,
+                    product_id, smtp_host, smtp_port, imap_host, imap_port,
+                    daily_limit, min_interval_min, max_interval_min, sent_date, enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    em, pwd, disp, person, req.sender_title.strip() or "Export Manager",
+                    req.product_id, req.smtp_host.strip(), req.smtp_port,
+                    req.imap_host.strip(), req.imap_port,
+                    req.daily_limit, req.min_interval_min, req.max_interval_min,
+                    today_str(), req.enabled, now_str(),
+                ),
+            )
+            acc_id = cur.lastrowid
+        except Exception as exc:
+            raise HTTPException(400, f"添加邮箱失败（可能已存在该账号）: {exc}")
+
+    add_log("邮箱池", f"新增发信邮箱 {em}（落款人名: {person}，每日上限 {req.daily_limit} 封）", "info")
+    return {"ok": True, "id": acc_id}
+
+
+@app.post("/api/accounts/{acc_id}/toggle")
+async def api_toggle_account(acc_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT enabled FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "账号不存在")
+        new_val = 0 if row["enabled"] == 1 else 1
+        conn.execute("UPDATE mail_accounts SET enabled = ? WHERE id = ?", (new_val, acc_id))
+    return {"ok": True, "enabled": new_val}
+
+
+@app.delete("/api/accounts/{acc_id}")
+async def api_delete_account(acc_id: int):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM mail_accounts WHERE id = ?", (acc_id,))
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{acc_id}/test")
+async def api_test_account(acc_id: int):
+    with get_conn() as conn:
+        acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone())
+    if not acc:
+        raise HTTPException(404, "账号不存在")
+    ok, msg = await verify_mail_account(acc)
+    with get_conn() as conn:
+        conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", ("连接正常" if ok else msg[:40], acc_id))
+    if not ok:
+        raise HTTPException(400, msg)
+    return {"ok": True, "message": msg}
+
+
+@app.get("/api/settings")
+async def api_get_settings():
+    s = get_all_settings()
+    return {"settings": s, "version_info": get_local_version_info()}
+
+
+@app.post("/api/settings")
+async def api_save_settings(payload: Dict[str, Any]):
+    update_settings(payload)
+    worker.sync_sleep_prevention()
+    add_log("系统设置", "已保存接口密钥与运行参数设置", "info")
+    return {"ok": True}
+
+
+@app.post("/api/webhook/test")
+async def api_test_webhook(req: WebhookTestReq):
+    ok, msg = await send_webhook_notification(
+        title="机器人连通性测试",
+        company="Utilidades Brasil Ltda (测试示例)",
+        country="巴西",
+        intent_tag="索要塑料收纳箱与保鲜盒PDF目录",
+        customer_email="compras@utilidades-example.com.br",
+        body_cn="您好，请把贵司带轮塑料收纳箱和食品保鲜盒的PDF目录及整柜报价发给我们看看！",
+        via_account="测试通道",
+        webhook_url_override=req.webhook_url,
+        webhook_type_override=req.webhook_type,
+    )
+    if not ok:
+        raise HTTPException(400, msg)
+    return {"ok": True, "message": msg}
+
+
+@app.get("/api/update/check")
+async def api_check_update(demo: bool = Query(False)):
+    return await check_for_updates(simulate_demo=demo)
+
+
+@app.post("/api/update/apply")
+async def api_apply_update(req: UpdateApplyReq):
+    ok, msg = await apply_online_update(req.download_zip_url)
+    if not ok:
+        raise HTTPException(400, msg)
+    # 延迟 0.6 秒优雅退出当前后端进程，Windows 启动器会自动用新版代码秒级重启后端！
+    import asyncio, os
+    asyncio.get_running_loop().call_later(0.6, lambda: os._exit(0))
+    return {"ok": True, "message": msg}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_index():
+    index_file = FRONTEND_DIR / "index.html"
+    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")

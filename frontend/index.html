@@ -1,0 +1,1578 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>盈顺塑料家居 AI 拓客</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --sidebar: #eef0f4;
+      --card: #ffffff;
+      --border: #e2e6ee;
+      --border-soft: #eef1f6;
+      --text: #141821;
+      --muted: #647084;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --success: #10b981;
+      --success-soft: #ecfdf5;
+      --warn: #f59e0b;
+      --warn-soft: #fffbeb;
+      --danger: #ef4444;
+      --danger-soft: #fef2f2;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background: var(--bg); color: var(--text); font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; border: none; background: none; }
+
+    .app-shell { display: flex; height: 100vh; width: 100vw; }
+
+    /* 左侧导航栏 */
+    .sidebar {
+      width: 216px; flex-shrink: 0; background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 16px 12px; user-select: none;
+    }
+    .brand-box { padding: 4px 8px 12px; }
+    .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; display: flex; align-items: center; gap: 8px; }
+    .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--primary); display: inline-block; }
+    .prod-switcher {
+      margin-top: 10px; width: 100%; padding: 7px 10px; border-radius: var(--radius-sm);
+      background: var(--card); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500;
+    }
+    .prod-switcher:hover { border-color: var(--primary); }
+
+    .nav-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+    .nav-btn {
+      width: 100%; padding: 9px 11px; border-radius: var(--radius-sm);
+      display: flex; align-items: center; justify-content: space-between;
+      color: var(--muted); font-weight: 500; transition: all 0.15s; text-align: left;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,0.65); color: var(--text); }
+    .nav-btn.active { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+    .nav-left { display: flex; align-items: center; gap: 9px; }
+    .badge {
+      padding: 1px 7px; border-radius: 99px; font-size: 11px; font-weight: 600;
+      background: #e2e8f0; color: #334155;
+    }
+    .badge.unread { background: var(--danger); color: #fff; }
+
+    /* 左下角运行总开关卡片 */
+    .run-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: 12px;
+    }
+    .run-row { display: flex; align-items: center; justify-content: space-between; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+    .status-dot.on { background: var(--success); box-shadow: 0 0 0 3px rgba(16,185,129,0.18); }
+    .toggle-switch {
+      width: 36px; height: 20px; border-radius: 99px; background: #cbd5e1;
+      padding: 2px; display: flex; align-items: center; transition: 0.2s;
+    }
+    .toggle-switch.on { background: var(--primary); justify-content: flex-end; }
+    .toggle-knob { width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.2); }
+
+    /* 主工作区 */
+    .main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+    .topbar {
+      height: 50px; flex-shrink: 0; background: var(--card); border-bottom: 1px solid var(--border);
+      padding: 0 22px; display: flex; align-items: center; justify-content: space-between;
+    }
+    .topbar-title { font-size: 14px; font-weight: 600; }
+    .topbar-meta { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--muted); }
+
+    .page-view { flex: 1; overflow-y: auto; padding: 22px; display: none; }
+    .page-view.active { display: block; }
+    .page-split { flex: 1; display: none; min-height: 0; overflow: hidden; }
+    .page-split.active { display: flex; }
+
+    /* 通用卡片与按钮 */
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: 18px; box-shadow: var(--shadow-sm);
+    }
+    .btn {
+      padding: 7px 14px; border-radius: var(--radius-sm); font-weight: 500;
+      font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; transition: 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: #eef2f6; color: #1e293b; border: 1px solid var(--border); }
+    .btn-secondary:hover { background: #e2e8f0; }
+    .btn-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid #fecaca; }
+
+    .input, .textarea, .select {
+      width: 100%; padding: 8px 11px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: #fff; outline: none; transition: 0.15s;
+    }
+    .input:focus, .textarea:focus, .select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }
+    .label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 500; }
+
+    /* 首页：居中清爽布局 */
+    .hero-wrap { max-width: 780px; margin: 8px auto 22px; }
+    .hero-heading { text-align: center; margin-bottom: 18px; }
+    .hero-heading h1 { font-size: 20px; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.3px; }
+    .hero-heading p { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+    .composer-card {
+      background: var(--card); border: 1.5px solid var(--border);
+      border-radius: 16px; padding: 14px 16px; box-shadow: 0 4px 16px rgba(15,23,42,0.04);
+    }
+    .composer-card:focus-within { border-color: var(--primary); }
+    .composer-textarea {
+      width: 100%; border: none; outline: none; resize: none; font-size: 13.5px;
+      line-height: 1.55; background: transparent; min-height: 52px;
+    }
+    .composer-footer {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border-soft); gap: 10px; flex-wrap: wrap;
+    }
+
+    .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+    .mode-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md);
+      padding: 12px 13px; cursor: pointer; transition: all 0.15s;
+    }
+    .mode-card:hover { border-color: var(--primary); transform: translateY(-1px); }
+    .mode-card.selected { border-color: var(--primary); background: var(--primary-soft); }
+    .mode-card h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+    .mode-card p { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; max-width: 920px; margin: 0 auto 18px; }
+    .stat-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md);
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-num { font-size: 22px; font-weight: 700; margin-top: 5px; font-variant-numeric: tabular-nums; }
+    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+    .log-panel { max-width: 920px; margin: 0 auto; }
+    .log-stream {
+      max-height: 200px; overflow-y: auto; background: #f8fafc;
+      border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.65;
+    }
+    .log-line { padding: 3px 0; border-bottom: 1px dashed #e2e8f0; }
+    .log-line:last-child { border-bottom: none; }
+    .tag-pill {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px;
+      background: #e2e8f0; color: #334155; margin-right: 6px;
+    }
+    .tag-pill.success { background: var(--success-soft); color: #047857; }
+    .tag-pill.warn { background: var(--warn-soft); color: #b45309; }
+
+    /* 表格样式 */
+    .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12.5px; }
+    th { background: #f8fafc; color: var(--muted); font-weight: 600; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+    td { padding: 11px 14px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: #fafbfc; }
+
+    /* 左右分栏列表（客户管理 & 客户回信） */
+    .split-left {
+      width: 380px; flex-shrink: 0; background: var(--card);
+      border-right: 1px solid var(--border); display: flex; flex-direction: column;
+    }
+    .split-right { flex: 1; overflow-y: auto; padding: 20px 24px; background: var(--bg); }
+    .list-scroll { flex: 1; overflow-y: auto; }
+    .list-item {
+      padding: 13px 16px; border-bottom: 1px solid var(--border-soft); cursor: pointer; transition: 0.12s;
+    }
+    .list-item:hover { background: #f8fafc; }
+    .list-item.active { background: var(--primary-soft); border-left: 3px solid var(--primary); }
+
+    .dual-mail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+    .pill-green { background: var(--success-soft); color: #047857; }
+    .pill-blue { background: var(--primary-soft); color: var(--primary); }
+    .pill-amber { background: var(--warn-soft); color: #b45309; }
+
+    /* 设置双列 */
+    .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+
+    /* Toast 轻提示 */
+    .toast {
+      position: fixed; top: 18px; right: 22px; z-index: 9999;
+      background: #1e293b; color: #fff; padding: 10px 16px; border-radius: 10px;
+      font-size: 12.5px; font-weight: 500; box-shadow: var(--shadow-lg);
+      display: none; align-items: center; gap: 8px;
+    }
+
+    /* 模态弹窗 */
+    .modal-mask {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.4); z-index: 900;
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .modal-box {
+      background: var(--card); border-radius: 16px; width: 100%; max-width: 540px;
+      padding: 20px 22px; box-shadow: var(--shadow-lg); border: 1px solid var(--border);
+      max-height: 88vh; overflow-y: auto;
+    }
+
+    /* 右下角软件自动更新弹窗（复刻清爽升级卡片） */
+    .update-popup {
+      position: fixed; right: 20px; bottom: 20px; z-index: 950;
+      width: 310px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px; box-shadow: var(--shadow-lg); display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 全局轻提示 -->
+  <div id="toast" class="toast"></div>
+
+  <!-- 右下角自动更新提示弹窗 -->
+  <div id="updatePopup" class="update-popup">
+    <div style="font-weight:700; font-size:13.5px; display:flex; align-items:center; gap:6px;">
+      <span>⬇️ 发现新版本</span>
+    </div>
+    <div id="updateVerText" style="color:var(--muted); font-size:12px; margin-top:4px;">v1.0.0 → v1.0.1</div>
+    <ul id="updateLogList" style="margin:8px 0 12px; padding-left:18px; font-size:12px; color:var(--text); line-height:1.5;"></ul>
+    <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <button class="btn btn-secondary" onclick="document.getElementById('updatePopup').style.display='none'">稍后</button>
+      <button id="btnDoUpdate" class="btn btn-primary" onclick="confirmOnlineUpdate()">立即更新</button>
+    </div>
+  </div>
+
+  <!-- 产品配置与新建弹窗 -->
+  <div id="productModal" class="modal-mask">
+    <div class="modal-box" style="max-width:600px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <strong id="prodModalTitle" style="font-size:15px;">编辑当前产品与独立落款策略</strong>
+        <button onclick="closeProductModal()" style="color:var(--muted); font-size:18px;">✕</button>
+      </div>
+
+      <!-- 智能喂料区：一键上传 PDF 产品图册/图片 或 一键读取官网 -->
+      <div style="background:var(--primary-soft); border:1px solid #bfdbfe; border-radius:10px; padding:11px 13px; margin-bottom:12px;">
+        <div style="font-weight:600; font-size:12.5px; color:var(--primary); margin-bottom:7px;">
+          ✨ 让 AI 自动看懂你的产品（上传 PDF 图册/图片 或 读取官网，自动填好下方卖点）
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <input id="catalogUploadInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style="display:none;" onchange="uploadProductCatalog(this)" />
+          <button class="btn btn-primary" style="padding:6px 12px; font-size:12px;" onclick="document.getElementById('catalogUploadInput').click()">
+            📄 上传 PDF 图册 / 产品图自动分析
+          </button>
+          <span id="pmCatalogBadge" style="font-size:11.5px; color:var(--muted);"></span>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:8px;">
+          <input id="pmOwnWeb" class="input" placeholder="若有独立站可填网址（如 www.yingsunplastics.com），无官网留空即可" style="padding:6px 10px; font-size:12px;" />
+          <button class="btn btn-secondary" style="white-space:nowrap; padding:6px 10px; font-size:12px;" onclick="analyzeMyWebsite()">🌐 读取我方官网</button>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="label">业务线名称（如：塑料家居 / 花盆与仿真花）</label>
+            <input id="pmName" class="input" />
+          </div>
+          <div>
+            <label class="label">对外独立英文商号（各业务线物理隔离不关联）</label>
+            <input id="pmBrand" class="input" placeholder="如 Yingsun Plastics 或 Verdant Garden" />
+          </div>
+        </div>
+        <div>
+          <label class="label">英文核心品类词（辅助搜索理解）</label>
+          <input id="pmCatEn" class="input" placeholder="Plastic Storage Boxes, Food Containers, Trash Cans" />
+        </div>
+        <div>
+          <label class="label">默认主攻国家（逗号分隔，AI 自动转对应国家母语）</label>
+          <input id="pmCountries" class="input" placeholder="巴西, 墨西哥, 智利, 德国, 波兰, 美国" />
+        </div>
+        <div>
+          <label class="label">核心产品系列与优势卖点（可由上方上传图册自动生成）</label>
+          <textarea id="pmPoints" rows="4" class="textarea"></textarea>
+        </div>
+        <div>
+          <label class="label">邮件末尾落款模板（保留 {SENDER_NAME} 会随发信 Gmail 自动换成对应业务员英文名！）</label>
+          <textarea id="pmSig" rows="3" class="textarea"></textarea>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="label">未回复几天后自动跟进第2封</label>
+            <input id="pmFollowDays" type="number" min="2" max="15" value="5" class="input" />
+          </div>
+          <div>
+            <label class="label">排除词（逗号分隔，防同行）</label>
+            <input id="pmExcludes" class="input" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; margin-top:6px;">
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-secondary" onclick="closeProductModal()">取消</button>
+            <button class="btn btn-primary" onclick="saveProductConfig()">保存产品设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加 Gmail / 企业邮箱弹窗 -->
+  <div id="accountModal" class="modal-mask">
+    <div class="modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <strong style="font-size:15px;">添加发信邮箱账号（支持按业务线隔离与独立人名）</strong>
+        <button onclick="document.getElementById('accountModal').style.display='none'" style="color:var(--muted); font-size:18px;">✕</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:11px;">
+        <div>
+          <label class="label">该邮箱专门用于哪条业务线？（彻底隔离不串号）</label>
+          <select id="accProdSelect" class="select"></select>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="label">该邮箱绑定的业务员英文名（一号一人名）</label>
+            <input id="accPerson" class="input" value="Jay" placeholder="如 Jay / Elena / Lucas" />
+          </div>
+          <div>
+            <label class="label">业务员头衔</label>
+            <input id="accTitle" class="input" value="Export Manager" placeholder="Export Manager" />
+          </div>
+        </div>
+        <div>
+          <label class="label">邮箱地址（支持免费备用 @gmail.com 或企业邮箱）</label>
+          <input id="accEmail" class="input" placeholder="example@gmail.com" />
+        </div>
+        <div>
+          <label class="label">16 位应用专用密码（Google 账号两步验证里生成的专用码，带空格直接粘贴即可）</label>
+          <input id="accPwd" type="password" class="input" placeholder="abcd efgh ijkl mnop" />
+        </div>
+        <div>
+          <label class="label">发件人显示全称（老外收件箱列表看到的名字，如 Jay | Yingsun Plastics）</label>
+          <input id="accName" class="input" placeholder="Jay | Yingsun Plastics" />
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+          <div>
+            <label class="label">每日最大发信数</label>
+            <input id="accLimit" type="number" value="15" class="input" />
+          </div>
+          <div>
+            <label class="label">最小间隔(分钟)</label>
+            <input id="accMinInt" type="number" value="12" class="input" />
+          </div>
+          <div>
+            <label class="label">最大间隔(分钟)</label>
+            <input id="accMaxInt" type="number" value="25" class="input" />
+          </div>
+        </div>
+        <details style="font-size:12px; color:var(--muted);">
+          <summary style="cursor:pointer;">非 Gmail 企业邮箱服务器设置（Gmail 默认不用改）</summary>
+          <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px; margin-top:8px;">
+            <input id="accSmtpHost" class="input" value="smtp.gmail.com" placeholder="SMTP 服务器" />
+            <input id="accSmtpPort" type="number" class="input" value="465" placeholder="端口" />
+            <input id="accImapHost" class="input" value="imap.gmail.com" placeholder="IMAP 服务器" />
+            <input id="accImapPort" type="number" class="input" value="993" placeholder="端口" />
+          </div>
+        </details>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
+          <button class="btn btn-secondary" onclick="document.getElementById('accountModal').style.display='none'">取消</button>
+          <button class="btn btn-primary" onclick="submitNewAccount()">保存添加</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主程序框架 -->
+  <div class="app-shell">
+    <!-- 左侧栏 -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand-box">
+          <div class="brand-title">
+            <span class="brand-dot"></span>
+            <span>盈顺塑料家居拓客</span>
+            <span id="verBadge" style="font-size:11px; color:var(--muted); font-weight:400;">v1.2.0</span>
+          </div>
+          <div style="display:flex; gap:5px; margin-top:10px;">
+            <select id="prodSelect" style="display:none;"></select>
+            <button onclick="openProductModal()" class="prod-switcher" style="margin-top:0; width:100%; justify-content:center; gap:6px;">
+              <span>📦 编辑塑料家居图册与卖点</span>
+            </button>
+          </div>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-btn active" data-nav="home" onclick="switchPage('home')">
+            <span class="nav-left"><span>🔍</span><span>开始拓客</span></span>
+          </button>
+          <button class="nav-btn" data-nav="customs" onclick="switchPage('customs')">
+            <span class="nav-left"><span>📊</span><span>海关数据拓客</span></span>
+          </button>
+          <button class="nav-btn" data-nav="customers" onclick="switchPage('customers')">
+            <span class="nav-left"><span>🗂️</span><span>客户管理</span></span>
+            <span id="navLeadCount" class="badge">0</span>
+          </button>
+          <button class="nav-btn" data-nav="inbox" onclick="switchPage('inbox')">
+            <span class="nav-left"><span>✉️</span><span>客户回信</span></span>
+            <span id="navReplyCount" class="badge">0</span>
+          </button>
+          <button class="nav-btn" data-nav="settings" onclick="switchPage('settings')">
+            <span class="nav-left"><span>⚙️</span><span>系统设置</span></span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- 左下角挂机总控 -->
+      <div class="run-card">
+        <div class="run-row">
+          <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:12.5px;">
+            <span id="runDot" class="status-dot"></span>
+            <span id="runLabel">已暂停</span>
+          </div>
+          <button id="runSwitch" class="toggle-switch" onclick="toggleAutopilot()">
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+        <div id="workerStageText" style="font-size:11px; color:var(--muted); margin-top:7px; line-height:1.4; word-break:break-all;">
+          待命
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-top:8px; padding-top:7px; border-top:1px solid var(--border-soft);">
+          <span style="color:var(--muted);">今日已发邮件</span>
+          <strong id="sideSentStat">0 / 0 封</strong>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧主内容 -->
+    <div class="main-area">
+      <header class="topbar">
+        <div id="topTitle" class="topbar-title">开始拓客</div>
+        <div class="topbar-meta">
+          <span id="topKeyHint"></span>
+          <span id="topModelLabel">模型：gemini-4-hydrogen</span>
+          <span id="topAccLabel">在线邮箱：0 个</span>
+        </div>
+      </header>
+
+      <!-- ==================== 1. 开始拓客 ==================== -->
+      <section id="page-home" class="page-view active">
+        <div class="hero-wrap">
+          <div class="hero-heading">
+            <h1>今天想找哪里的客户？</h1>
+            <p>直接用中文输入产品与目标国家，软件自动按当地语言搜客户、筛掉同行、分级写开发信并轮流发信</p>
+          </div>
+
+          <div class="composer-card">
+            <textarea id="taskPromptInput" class="composer-textarea" placeholder="例如：帮我找10家巴西做塑料家居收纳箱、厨房保鲜盒与日用百货批发的进口商，筛掉同行，自动生成葡萄牙语开发信...">帮我找 10 家巴西做塑料家居收纳箱、食品保鲜盒和日用塑料品批发的进口商与大型分销商，筛掉同行，自动生成葡萄牙语开发信</textarea>
+            <div class="composer-footer">
+              <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
+                <span id="currentModeBadge" class="pill pill-blue">当前方式：Google 全球拓客</span>
+                <span style="color:var(--muted);">采购邮箱直推目录 · 销售/同事邮箱自动切换「3句话求引荐」</span>
+              </div>
+              <button class="btn btn-primary" onclick="startOutreachTask()">开始自动拓客</button>
+            </div>
+          </div>
+
+          <div class="mode-grid">
+            <div id="mcard-google_web" class="mode-card selected" onclick="selectSearchMode('google_web')">
+              <h3>Google 全球拓客</h3>
+              <p>自动转成各国当地语言搜本土批发商与进口商官网</p>
+            </div>
+            <div id="mcard-google_maps" class="mode-card" onclick="selectSearchMode('google_maps')">
+              <h3>Google 地图拓客</h3>
+              <p>按海外城市搜索线下实体批发门店、展厅与仓库</p>
+            </div>
+            <div class="mode-card" onclick="switchPage('customs')">
+              <h3>海关数据拓客</h3>
+              <p>上传老海关 Excel 表格，自动查现存官网与最新邮箱</p>
+            </div>
+            <div class="mode-card" onclick="openProductModal()">
+              <h3>📄 上传产品图册与卖点</h3>
+              <p>上传 PDF 画册/产品图让 AI 自动分析卖点，设置独立商号落款</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-label">已搜到网站线索</div>
+            <div id="stTotalSites" class="stat-num">0</div>
+            <div id="stFilteredSub" class="stat-sub">已自动过滤 0 家无效/同行</div>
+          </div>
+          <div class="stat-box" style="cursor:pointer;" onclick="switchPage('customers')">
+            <div class="stat-label">筛出精准买家 (A/B级)</div>
+            <div id="stGradeAB" class="stat-num" style="color:var(--primary);">0</div>
+            <div id="stGradeSub" class="stat-sub">A级 0 家 · 待发队列 0 家</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">今日轮询已发开发信</div>
+            <div id="stSentToday" class="stat-num">0 / 0</div>
+            <div class="stat-sub">多邮箱错峰间隔 · 客户白天投递</div>
+          </div>
+          <div class="stat-box" style="cursor:pointer; border-color:#bfdbfe;" onclick="switchPage('inbox')">
+            <div class="stat-label" style="color:var(--primary); font-weight:600;">收到客户回信 (待人工)</div>
+            <div id="stReplies" class="stat-num">0</div>
+            <div class="stat-sub">回信立即停止群发并推送机器人</div>
+          </div>
+        </div>
+
+        <div class="card log-panel">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <strong style="font-size:13px;">后台实时运行记录</strong>
+            <span style="font-size:11.5px; color:var(--muted);">开着自动运行时会自动防止电脑休眠断网</span>
+          </div>
+          <div id="logContainer" class="log-stream">
+            <div style="color:var(--muted);">暂无运行记录，请先在【系统设置】填入免费 API Key 后点击「开始自动拓客」</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 海关数据拓客 ==================== -->
+      <section id="page-customs" class="page-view">
+        <div class="card" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+          <div>
+            <div style="font-size:15px; font-weight:700;">海关数据拓客（老数据智能筛选）</div>
+            <div style="color:var(--muted); font-size:12.5px; margin-top:4px;">
+              上传你手头的海关提单 `.xlsx` 或 `.csv` 表格 → 自动剔除国际货代 → 自动联网找官网与存活邮箱 → AI 重新打 A/B/C 级并排入发信
+            </div>
+          </div>
+          <div>
+            <input id="customsFileInput" type="file" accept=".xlsx,.xlsm,.csv" style="display:none;" onchange="uploadCustomsExcel(this)" />
+            <button class="btn btn-primary" onclick="document.getElementById('customsFileInput').click()">上传海关 Excel / CSV 表格</button>
+          </div>
+        </div>
+
+        <div id="customsBatchSummary" class="stats-grid" style="max-width:none; margin-bottom:16px;">
+          <div class="stat-box"><div class="stat-label">最近批次原始行数</div><div id="cbTotal" class="stat-num">0</div></div>
+          <div class="stat-box"><div class="stat-label">去重后买家数</div><div id="cbUnique" class="stat-num">0</div></div>
+          <div class="stat-box"><div class="stat-label">成功挖出有效邮箱</div><div id="cbEmails" class="stat-num">0</div></div>
+          <div class="stat-box"><div class="stat-label">评为 A 级精准买家</div><div id="cbGradeA" class="stat-num" style="color:var(--success);">0</div></div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>海关原表公司名称</th>
+                <th>国家</th>
+                <th>找回的官网</th>
+                <th>找到的有效邮箱</th>
+                <th>AI 筛选结论与原因</th>
+              </tr>
+            </thead>
+            <tbody id="customsTableBody">
+              <tr><td colspan="5" style="text-align:center; color:var(--muted); padding:28px;">尚未上传海关数据表，点击右上角按钮即可导入筛选</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== 3. 客户管理（分栏视图） ==================== -->
+      <section id="page-customers" class="page-split">
+        <div class="split-left">
+          <div style="padding:12px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              <button class="btn btn-primary" id="gtab-A" onclick="switchLeadGrade('A')" style="padding:5px 10px; font-size:12px;">A级 (真采购)</button>
+              <button class="btn btn-secondary" id="gtab-B" onclick="switchLeadGrade('B')" style="padding:5px 10px; font-size:12px;">B级 (求引荐)</button>
+              <button class="btn btn-secondary" id="gtab-PENDING" onclick="switchLeadGrade('PENDING')" style="padding:5px 10px; font-size:12px;">分析队列中</button>
+              <button class="btn btn-secondary" id="gtab-C" onclick="switchLeadGrade('C')" style="padding:5px 10px; font-size:12px;">已淘汰</button>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <input id="leadSearchInput" class="input" placeholder="搜索公司、域名、邮箱或国家..." oninput="loadLeadsList()" style="padding:6px 10px; font-size:12px;" />
+              <a href="/api/leads/export" target="_blank" class="btn btn-secondary" style="white-space:nowrap; text-decoration:none;">导出 Excel</a>
+            </div>
+          </div>
+          <div id="leadsListScroll" class="list-scroll"></div>
+        </div>
+
+        <div id="leadDetailPane" class="split-right">
+          <div style="color:var(--muted); padding:40px; text-align:center;">在左侧点击任意客户，查看 AI 背调理由、外语开发信原文与中文对照翻译</div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. 客户回信（人工介入台） ==================== -->
+      <section id="page-inbox" class="page-split">
+        <div class="split-left" style="width:330px;">
+          <div style="padding:12px 14px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:13px;">已回信客户列表</strong>
+            <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="manualPollInbox()">立即刷新收信</button>
+          </div>
+          <div id="inboxListScroll" class="list-scroll"></div>
+        </div>
+
+        <div id="inboxDetailPane" class="split-right">
+          <div style="color:var(--muted); padding:40px; text-align:center;">
+            当海外客户回复开发信时，会自动暂停对他的后续跟进、推送群机器人提醒，并显示在这里供你人工回复
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. 系统设置 ==================== -->
+      <section id="page-settings" class="page-view">
+        <div class="settings-grid">
+          <!-- 左栏：多邮箱池 -->
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <div>
+                <div style="font-size:14px; font-weight:700;">发信邮箱账号池（支持多 Gmail 轮流发）</div>
+                <div style="font-size:12px; color:var(--muted); margin-top:2px;">自动错峰接力，跟进邮件与回信自动锁定原发件邮箱</div>
+              </div>
+              <button class="btn btn-primary" onclick="openAddAccountModal()">+ 添加邮箱</button>
+            </div>
+            <div id="accountsContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+
+          <!-- 右栏：API密钥、群机器人与软件更新 -->
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card">
+              <div style="font-size:14px; font-weight:700; margin-bottom:12px;">AI 接口与搜索密钥设置</div>
+              <div style="display:flex; flex-direction:column; gap:11px;">
+                <div>
+                  <label class="label">Gemini API Key（免费层级直接粘贴 AIza... 密钥）</label>
+                  <input id="setGeminiKey" type="password" class="input" placeholder="AIzaSy..." />
+                </div>
+                <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
+                  <div>
+                    <label class="label">主用模型（满额自动切 3.8-flash 接力）</label>
+                    <input id="setPrimaryModel" class="input" value="gemini-4-hydrogen" />
+                  </div>
+                  <div>
+                    <label class="label">安全间隔(秒)</label>
+                    <input id="setAiInterval" type="number" class="input" value="13" />
+                  </div>
+                </div>
+                <div>
+                  <label class="label">Serper.dev 谷歌搜索免费 Key（用于 Google 全球与地图搜客）</label>
+                  <input id="setSerperKey" type="password" class="input" placeholder="粘贴 serper.dev 的 API Key" />
+                </div>
+                <div style="display:flex; gap:18px; padding-top:4px; font-size:12px;">
+                  <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input id="setPreventSleep" type="checkbox" checked /> 运行时防电脑休眠断网
+                  </label>
+                  <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input id="setRespectTz" type="checkbox" checked /> 按客户国家白天上班时间发信
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div style="font-size:14px; font-weight:700; margin-bottom:10px;">客户回信群机器人通知（飞书 / 企业微信 / 钉钉）</div>
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <div>
+                  <label class="label">群机器人 Webhook 链接（会自动识别飞书、企微或钉钉）</label>
+                  <div style="display:flex; gap:8px;">
+                    <input id="setWebhookUrl" class="input" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+                    <button class="btn btn-secondary" style="white-space:nowrap;" onclick="testWebhookPush()">发送测试</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <div>
+                  <div style="font-size:14px; font-weight:700;">软件在线自动更新</div>
+                  <div style="font-size:12px; color:var(--muted);">更新只升级功能，本地客户资料与设置保存在独立目录绝不丢失</div>
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <button class="btn btn-secondary" onclick="triggerUpdateCheck(true)">预览弹窗效果</button>
+                  <button class="btn btn-secondary" onclick="triggerUpdateCheck(false)">检查更新</button>
+                </div>
+              </div>
+              <div>
+                <label class="label">远程版本更新源地址（可选，绑定你的 GitHub version.json 地址）</label>
+                <input id="setUpdateUrl" class="input" placeholder="https://raw.githubusercontent.com/你的仓库/main/version.json" />
+              </div>
+              <div style="margin-top:14px; display:flex; justify-content:flex-end;">
+                <button class="btn btn-primary" onclick="saveAllSettings()">保存全部设置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <script>
+    let currentSearchMode = 'google_web';
+    let currentLeadGrade = 'A';
+    let selectedLeadId = null;
+    let selectedInboxLeadId = null;
+    let cachedOverview = null;
+    let editingNewProduct = false;
+    let pendingUpdateUrl = '';
+    let pendingUpdateIsDemo = false;
+
+    const pageTitles = {
+      home: '开始拓客',
+      customs: '海关数据拓客',
+      customers: '客户管理',
+      inbox: '客户回信',
+      settings: '系统设置'
+    };
+
+    function showToast(msg, isErr = false) {
+      const t = document.getElementById('toast');
+      t.style.background = isErr ? '#dc2626' : '#1e293b';
+      t.textContent = msg;
+      t.style.display = 'flex';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2800);
+    }
+
+    async function apiJson(url, opts = {}) {
+      const resp = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || data.error || ('请求失败 ' + resp.status));
+      }
+      return data;
+    }
+
+    function switchPage(pageId) {
+      document.querySelectorAll('.page-view, .page-split').forEach(el => el.classList.remove('active'));
+      document.getElementById('page-' + pageId).classList.add('active');
+      document.getElementById('topTitle').textContent = pageTitles[pageId] || '';
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.nav === pageId);
+      });
+
+      if (pageId === 'customs') loadCustomsData();
+      if (pageId === 'customers') loadLeadsList();
+      if (pageId === 'inbox') loadInboxThreads();
+      if (pageId === 'settings') loadSettingsForm();
+    }
+
+    function selectSearchMode(mode) {
+      currentSearchMode = mode;
+      document.getElementById('mcard-google_web').classList.toggle('selected', mode === 'google_web');
+      document.getElementById('mcard-google_maps').classList.toggle('selected', mode === 'google_maps');
+      const badge = document.getElementById('currentModeBadge');
+      const box = document.getElementById('taskPromptInput');
+      if (mode === 'google_maps') {
+        badge.textContent = '当前方式：Google 地图拓客';
+        if (box.value.includes('进口商与批发商')) {
+          box.value = '在德国汉堡、波兰华沙、墨西哥城的 Google 地图上搜索花艺批发商、婚庆装饰公司与园艺中心，挖出邮箱自动发开发信';
+        }
+      } else {
+        badge.textContent = '当前方式：Google 全球拓客';
+      }
+    }
+
+    async function refreshOverview() {
+      try {
+        const data = await apiJson('/api/overview');
+        cachedOverview = data;
+        document.getElementById('verBadge').textContent = 'v' + data.version;
+        document.getElementById('topModelLabel').textContent = '模型：' + data.primary_model;
+        document.getElementById('topAccLabel').textContent = '在线邮箱：' + data.stats.online_accounts + ' 个';
+
+        const keyHint = document.getElementById('topKeyHint');
+        if (!data.has_gemini_key || !data.has_serper_key) {
+          keyHint.innerHTML = '<a href="javascript:switchPage(\'settings\')" style="color:var(--warn); font-weight:600; text-decoration:none;">⚠️ 点击此处填写免费 API 密钥</a>';
+        } else {
+          keyHint.textContent = '';
+        }
+
+        // 产品下拉框（不打断正在聚焦操作）
+        const sel = document.getElementById('prodSelect');
+        if (document.activeElement !== sel) {
+          sel.innerHTML = data.products.map(p =>
+            `<option value="${p.id}" ${p.is_active ? 'selected' : ''}>产品：${escapeHtml(p.name)}</option>`
+          ).join('');
+        }
+
+        // 左下角开关状态
+        const on = data.autopilot_enabled;
+        document.getElementById('runDot').className = 'status-dot' + (on ? ' on' : '');
+        document.getElementById('runLabel').textContent = on ? '自动运行中' : '已暂停';
+        document.getElementById('runSwitch').className = 'toggle-switch' + (on ? ' on' : '');
+        document.getElementById('workerStageText').textContent = data.worker_stage || '待命';
+        document.getElementById('sideSentStat').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap} 封`;
+
+        // 统计卡片与角标
+        document.getElementById('stTotalSites').textContent = data.stats.total_sites;
+        document.getElementById('stFilteredSub').textContent = `已自动过滤 ${data.stats.filtered_c} 家无效/同行`;
+        document.getElementById('stGradeAB').textContent = data.stats.grade_ab;
+        document.getElementById('stGradeSub').textContent = `A级 ${data.stats.grade_a} 家 · 待发队列 ${data.stats.queued_cnt} 家`;
+        document.getElementById('stSentToday').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap}`;
+        document.getElementById('stReplies').textContent = data.stats.replied_total;
+
+        document.getElementById('navLeadCount').textContent = data.stats.grade_ab;
+        const repBadge = document.getElementById('navReplyCount');
+        repBadge.textContent = data.stats.unread_replies > 0 ? `${data.stats.unread_replies} 新` : data.stats.replied_total;
+        repBadge.className = 'badge' + (data.stats.unread_replies > 0 ? ' unread' : '');
+
+        // 日志流
+        const logBox = document.getElementById('logContainer');
+        if (data.logs && data.logs.length > 0) {
+          logBox.innerHTML = data.logs.map(l => {
+            const cls = l.level === 'success' ? 'success' : (l.level === 'warn' ? 'warn' : '');
+            const timePart = (l.created_at || '').slice(11, 19);
+            return `<div class="log-line"><span style="color:var(--muted); margin-right:6px;">[${timePart}]</span><span class="tag-pill ${cls}">${escapeHtml(l.tag)}</span><span>${escapeHtml(l.message)}</span></div>`;
+          }).join('');
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function toggleAutopilot() {
+      const nextState = !(cachedOverview && cachedOverview.autopilot_enabled);
+      try {
+        await apiJson('/api/autopilot/toggle', { method: 'POST', body: JSON.stringify({ enabled: nextState }) });
+        showToast(nextState ? '已开启全自动后台运行' : '已暂停自动运行');
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function startOutreachTask() {
+      const prompt = document.getElementById('taskPromptInput').value.trim();
+      if (!prompt) return showToast('请先输入你想找的客户描述', true);
+      try {
+        await apiJson('/api/tasks/start', {
+          method: 'POST',
+          body: JSON.stringify({ mode: currentSearchMode, prompt })
+        });
+        showToast('已启动自动拓客任务！请在下方查看实时运行进度');
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+        if (e.message.includes('系统设置')) switchPage('settings');
+      }
+    }
+
+    // ==================== 产品线管理 + 图册/官网自动解析 ====================
+    async function changeActiveProduct(prodId) {
+      try {
+        const res = await apiJson(`/api/products/${prodId}/activate`, { method: 'POST' });
+        showToast('已切换至独立业务线：' + res.name);
+        await refreshOverview();
+        const box = document.getElementById('taskPromptInput');
+        if (res.name.includes('塑料')) {
+          box.value = '帮我找 10 家巴西做塑料家居收纳箱、食品保鲜盒和日用塑料品批发的进口商与分销商，筛掉同行，自动生成葡萄牙语开发信';
+        } else {
+          box.value = '帮我找德国、波兰、墨西哥做塑料花盆、园艺器皿与仿真花批发的进口商，筛掉同行，自动生成当地语言开发信';
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function openProductModal() {
+      editingNewProduct = false;
+      const p = (cachedOverview && cachedOverview.active_product) || {};
+      document.getElementById('prodModalTitle').textContent = '编辑当前产品与独立落款策略';
+      document.getElementById('pmName').value = p.name || '';
+      document.getElementById('pmBrand').value = p.brand_name || '';
+      document.getElementById('pmOwnWeb').value = p.own_website || '';
+      document.getElementById('pmCatEn').value = p.category_en || '';
+      document.getElementById('pmCountries').value = (p.target_countries_list || []).join(', ');
+      document.getElementById('pmPoints').value = p.selling_points || '';
+      document.getElementById('pmSig').value = p.sender_signature || '';
+      document.getElementById('pmFollowDays').value = p.followup_days || 5;
+      document.getElementById('pmExcludes').value = p.exclude_keywords || '';
+      document.getElementById('pmCatalogBadge').textContent = p.catalog_pdf_name ? `已绑定默认图册: ${p.catalog_pdf_name}` : '支持 PDF 画册或产品实拍图';
+      document.getElementById('productModal').style.display = 'flex';
+    }
+
+    function prepareNewProduct() {
+      editingNewProduct = true;
+      document.getElementById('prodModalTitle').textContent = '新建独立业务线（物理隔离不关联）';
+      document.getElementById('pmName').value = '';
+      document.getElementById('pmBrand').value = '';
+      document.getElementById('pmOwnWeb').value = '';
+      document.getElementById('pmCatEn').value = '';
+      document.getElementById('pmCountries').value = '德国, 波兰, 巴西, 墨西哥, 美国';
+      document.getElementById('pmPoints').value = '';
+      document.getElementById('pmSig').value = '{SENDER_NAME} | {SENDER_TITLE}\nYour Independent Brand Name';
+      document.getElementById('pmCatalogBadge').textContent = '请先保存新建产品后再上传专属PDF图册';
+    }
+
+    function closeProductModal() {
+      document.getElementById('productModal').style.display = 'none';
+    }
+
+    async function uploadProductCatalog(inputEl) {
+      if (!inputEl.files || !inputEl.files[0]) return;
+      const pid = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 1;
+      const fd = new FormData();
+      fd.append('file', inputEl.files[0]);
+      showToast('Gemini 4 Hydrogen 正在视觉阅读你的产品图册，请稍候约 5~10 秒...');
+      try {
+        const resp = await fetch(`/api/products/${pid}/analyze_catalog`, { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || '解析图册失败');
+        const a = data.analysis || {};
+        if (a.category_en) document.getElementById('pmCatEn').value = a.category_en;
+        if (a.selling_points) document.getElementById('pmPoints').value = a.selling_points;
+        if (a.recommended_countries && a.recommended_countries.length) {
+          document.getElementById('pmCountries').value = a.recommended_countries.join(', ');
+        }
+        if (data.catalog_saved_name) {
+          document.getElementById('pmCatalogBadge').textContent = `✅ 已绑定默认图册: ${data.catalog_saved_name}`;
+        }
+        inputEl.value = '';
+        showToast('图册看图分析完成！已自动填好品类词与核心卖点，点右下角保存即可');
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function analyzeMyWebsite() {
+      const url = document.getElementById('pmOwnWeb').value.trim();
+      if (!url) return showToast('请先输入你的官网网址', true);
+      showToast('正在抓取并分析我方官网全系产品...');
+      try {
+        const data = await apiJson('/api/products/analyze_website', {
+          method: 'POST',
+          body: JSON.stringify({ website_url: url })
+        });
+        const a = data.analysis || {};
+        if (a.brand_name && !document.getElementById('pmBrand').value.trim()) {
+          document.getElementById('pmBrand').value = a.brand_name;
+        }
+        if (a.category_en) document.getElementById('pmCatEn').value = a.category_en;
+        if (a.selling_points) document.getElementById('pmPoints').value = a.selling_points;
+        showToast('官网分析完成！卖点已自动填入，确认无误请点保存');
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function saveProductConfig() {
+      const payload = {
+        name: document.getElementById('pmName').value.trim(),
+        brand_name: document.getElementById('pmBrand').value.trim(),
+        own_website: document.getElementById('pmOwnWeb').value.trim(),
+        contact_whatsapp: '',
+        category_en: document.getElementById('pmCatEn').value.trim(),
+        target_countries: document.getElementById('pmCountries').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        selling_points: document.getElementById('pmPoints').value.trim(),
+        sender_signature: document.getElementById('pmSig').value.trim(),
+        followup_days: parseInt(document.getElementById('pmFollowDays').value || '5', 10),
+        exclude_keywords: document.getElementById('pmExcludes').value.trim(),
+        hook_strategy: ''
+      };
+      if (!payload.name) return showToast('请填写业务线名称', true);
+      try {
+        if (editingNewProduct) {
+          await apiJson('/api/products', { method: 'POST', body: JSON.stringify(payload) });
+        } else {
+          const pid = cachedOverview.active_product.id;
+          await apiJson(`/api/products/${pid}`, { method: 'PUT', body: JSON.stringify(payload) });
+        }
+        closeProductModal();
+        showToast('产品与独立落款设置已保存');
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    // ==================== 海关数据上传与展示 ====================
+    async function uploadCustomsExcel(inputEl) {
+      if (!inputEl.files || !inputEl.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', inputEl.files[0]);
+      showToast('正在解析并去重海关表格...');
+      try {
+        const resp = await fetch('/api/customs/upload', { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || '导入失败');
+        showToast(`导入成功！已筛除货代，${data.added} 家买家进入后台联网核验`);
+        inputEl.value = '';
+        loadCustomsData();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function loadCustomsData() {
+      try {
+        const data = await apiJson('/api/customs/data');
+        if (data.batches && data.batches.length > 0) {
+          const b = data.batches[0];
+          document.getElementById('cbTotal').textContent = b.total_rows;
+          document.getElementById('cbUnique').textContent = b.unique_companies;
+          document.getElementById('cbEmails').textContent = b.valid_email_count;
+          document.getElementById('cbGradeA').textContent = b.grade_a_count;
+        }
+        const tbody = document.getElementById('customsTableBody');
+        if (!data.leads || data.leads.length === 0) return;
+        tbody.innerHTML = data.leads.map(l => {
+          let tagHtml = `<span class="pill pill-amber">联网核验中</span>`;
+          if (l.grade === 'A') tagHtml = `<span class="pill pill-green">A级 · 已加入自动发信</span>`;
+          else if (l.grade === 'B') tagHtml = `<span class="pill pill-blue">B级备选</span>`;
+          else if (l.status === 'filtered') tagHtml = `<span style="color:var(--muted);">已淘汰</span>`;
+          return `<tr>
+            <td style="font-weight:600;">${escapeHtml(l.company_name)}</td>
+            <td>${escapeHtml(l.country || '—')}</td>
+            <td>${l.domain ? `<a href="${escapeHtml(l.website)}" target="_blank" style="color:var(--primary);">${escapeHtml(l.domain)}</a>` : '—'}</td>
+            <td style="font-family:monospace;">${escapeHtml(l.email || '—')}</td>
+            <td>${tagHtml} <span style="color:var(--muted); margin-left:6px;">${escapeHtml(l.grade_reason || '')}</span></td>
+          </tr>`;
+        }).join('');
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    // ==================== 客户管理与双语开发信检视 ====================
+    function switchLeadGrade(g) {
+      currentLeadGrade = g;
+      ['A', 'B', 'PENDING', 'C'].forEach(k => {
+        const btn = document.getElementById('gtab-' + k);
+        btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
+      });
+      loadLeadsList();
+    }
+
+    const statusLabelMap = {
+      customs_need_web: '查官网中',
+      discovered: '待爬官网',
+      scraped: '待AI分级',
+      queued: '排队待发',
+      standby_b: 'B级备选',
+      sent_1: '已发第1封',
+      sent_2: '已发跟进信',
+      replied: '客户已回信',
+      filtered: '已过滤',
+      blacklisted: '已退订拉黑'
+    };
+
+    async function loadLeadsList() {
+      const q = document.getElementById('leadSearchInput').value.trim();
+      try {
+        const data = await apiJson(`/api/leads?grade=${encodeURIComponent(currentLeadGrade)}&q=${encodeURIComponent(q)}`);
+        window._currentLeads = data.leads || [];
+        const box = document.getElementById('leadsListScroll');
+        if (window._currentLeads.length === 0) {
+          box.innerHTML = `<div style="padding:32px 16px; text-align:center; color:var(--muted);">当前分类下暂无客户记录</div>`;
+          return;
+        }
+        box.innerHTML = window._currentLeads.map(l => {
+          const roleText = l.email_role === 'colleague' ? '同事求引荐' : (l.email_role === 'buyer' ? '采购/老板' : '公用邮箱');
+          return `<div class="list-item ${l.id === selectedLeadId ? 'active' : ''}" onclick="selectLeadItem(${l.id})">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(l.company_name)}</strong>
+              <span class="pill ${l.grade === 'A' ? 'pill-green' : 'pill-blue'}">${escapeHtml(l.country || '海外')} · ${l.grade}级</span>
+            </div>
+            <div style="color:var(--muted); font-size:11.5px; margin-top:4px; display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical; overflow:hidden;">
+              ${escapeHtml(l.grade_reason || l.raw_snippet || l.domain)}
+            </div>
+            <div style="display:flex; justify-content:space-between; margin-top:6px; font-size:11.5px; color:var(--muted);">
+              <span style="font-family:monospace;">${escapeHtml(l.email || l.domain)} (${roleText})</span>
+              <span style="color:var(--primary); font-weight:500;">${statusLabelMap[l.status] || l.status}</span>
+            </div>
+          </div>`;
+        }).join('');
+
+        if (selectedLeadId) {
+          const found = window._currentLeads.find(x => x.id === selectedLeadId);
+          if (found) renderLeadDetail(found);
+        } else if (window._currentLeads.length > 0) {
+          selectLeadItem(window._currentLeads[0].id);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function selectLeadItem(id) {
+      selectedLeadId = id;
+      const found = (window._currentLeads || []).find(x => x.id === id);
+      if (found) renderLeadDetail(found);
+      document.querySelectorAll('#leadsListScroll .list-item').forEach((el, idx) => {
+        const item = window._currentLeads[idx];
+        el.classList.toggle('active', item && item.id === id);
+      });
+    }
+
+    function renderLeadDetail(l) {
+      const angleBadge = l.outreach_angle === 'referral_ask'
+        ? '<span class="pill pill-amber">策略：销售/同事邮箱 → 3句话礼貌求引荐采购</span>'
+        : '<span class="pill pill-green">策略：直推卖点 + 最新PDF目录钩子</span>';
+
+      const pane = document.getElementById('leadDetailPane');
+      pane.innerHTML = `
+        <div class="card" style="margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:16px; font-weight:700;">${escapeHtml(l.company_name)}</div>
+              <div style="margin-top:6px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px;">
+                <span class="pill pill-blue">${escapeHtml(l.country || '未知国家')} · ${escapeHtml(l.language || '')}</span>
+                ${angleBadge}
+                ${l.website ? `<a href="${escapeHtml(l.website)}" target="_blank" style="color:var(--primary);">打开客户官网 ↗</a>` : ''}
+                ${l.phone_whatsapp ? `<span style="color:var(--muted);">电话/WhatsApp: <strong>${escapeHtml(l.phone_whatsapp)}</strong></span>` : ''}
+              </div>
+              <div style="margin-top:8px; font-size:12.5px; color:var(--muted);">
+                <strong>AI 分级依据：</strong>${escapeHtml(l.grade_reason || '等待分析中')}
+              </div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              ${l.status === 'standby_b' ? `<button class="btn btn-secondary" onclick="moveBToQueue(${l.id})">加入自动发信队列</button>` : ''}
+              ${l.body_foreign && l.email ? `<button class="btn btn-primary" onclick="sendLeadNow(${l.id})">立即发送此封</button>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="dual-mail-grid">
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <strong>实际发送给客户的外语原文（可手动修改保存）</strong>
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="saveLeadEdits(${l.id})">保存修改</button>
+            </div>
+            <label class="label">收件邮箱</label>
+            <input id="editLeadEmail" class="input" value="${escapeHtml(l.email || '')}" style="margin-bottom:8px; font-family:monospace;" />
+            <label class="label">外语标题</label>
+            <input id="editLeadSubj" class="input" value="${escapeHtml(l.subject || '')}" style="margin-bottom:8px; font-weight:600;" />
+            <label class="label">外语正文</label>
+            <textarea id="editLeadBody" rows="11" class="textarea" style="line-height:1.55;">${escapeHtml(l.body_foreign || '')}</textarea>
+          </div>
+
+          <div class="card" style="background:#fcfcfd;">
+            <div style="margin-bottom:8px;"><strong>中文对照翻译（供你审阅核对）</strong></div>
+            <div style="padding:8px 10px; background:#f1f5f9; border-radius:6px; font-weight:600; margin-bottom:10px;">
+              标题译文：${escapeHtml(l.subject_cn || '—')}
+            </div>
+            <div style="white-space:pre-line; line-height:1.65; color:#334155;">${escapeHtml(l.body_cn || '尚未生成开发信')}</div>
+            ${l.followup_body_foreign ? `
+              <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);">
+                <div style="font-weight:600; font-size:12px; color:var(--muted); margin-bottom:4px;">5天未回自动跟进第2封预览（译文）：</div>
+                <div style="font-size:12px; color:var(--muted); white-space:pre-line;">${escapeHtml(l.followup_body_cn || l.followup_body_foreign)}</div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    async function saveLeadEdits(leadId) {
+      try {
+        await apiJson(`/api/leads/${leadId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            email: document.getElementById('editLeadEmail').value.trim(),
+            subject: document.getElementById('editLeadSubj').value.trim(),
+            body_foreign: document.getElementById('editLeadBody').value
+          })
+        });
+        showToast('开发信修改已保存');
+        loadLeadsList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function moveBToQueue(leadId) {
+      await apiJson(`/api/leads/${leadId}`, { method: 'PUT', body: JSON.stringify({ status: 'queued' }) });
+      showToast('已加入自动发信队列');
+      loadLeadsList();
+    }
+
+    async function sendLeadNow(leadId) {
+      await saveLeadEdits(leadId);
+      showToast('正在连接邮箱发送...');
+      try {
+        const res = await apiJson(`/api/leads/${leadId}/send_now`, { method: 'POST' });
+        showToast('发送成功！使用账号：' + res.via);
+        loadLeadsList();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    // ==================== 客户回信与人工回复 ====================
+    async function manualPollInbox() {
+      showToast('正在连接所有邮箱检查新回信...');
+      try {
+        const res = await apiJson('/api/inbox/poll_now', { method: 'POST' });
+        showToast(res.new_replies > 0 ? `发现 ${res.new_replies} 封客户新回信！` : '检查完毕，暂无新回信');
+        loadInboxThreads();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function loadInboxThreads() {
+      try {
+        const data = await apiJson('/api/inbox');
+        const threads = data.threads || [];
+        const box = document.getElementById('inboxListScroll');
+        if (threads.length === 0) {
+          box.innerHTML = `<div style="padding:32px 16px; text-align:center; color:var(--muted);">目前还没有收到客户回信</div>`;
+          return;
+        }
+        box.innerHTML = threads.map(t => `
+          <div class="list-item ${t.id === selectedInboxLeadId ? 'active' : ''}" onclick="openInboxThread(${t.id})">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="font-size:13px;">${t.unread_reply ? '🔴 ' : ''}${escapeHtml(t.company_name)}</strong>
+              <span style="font-size:11px; color:var(--muted);">${escapeHtml(t.country || '')}</span>
+            </div>
+            <div style="margin-top:4px;"><span class="pill pill-blue">${escapeHtml(t.reply_intent || '客户已回信')}</span></div>
+            <div style="margin-top:6px; font-size:11px; color:var(--muted); font-family:monospace;">
+              收件号：${escapeHtml(t.via_account_email || '')}
+            </div>
+          </div>
+        `).join('');
+
+        if (!selectedInboxLeadId && threads.length > 0) {
+          openInboxThread(threads[0].id);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function openInboxThread(leadId) {
+      selectedInboxLeadId = leadId;
+      try {
+        const data = await apiJson(`/api/inbox/${leadId}/thread`);
+        const lead = data.lead;
+        const msgs = data.messages || [];
+        const lastInbound = [...msgs].reverse().find(m => m.direction === 'inbound') || {};
+        const targetToEmail = lastInbound.extracted_referral_email || lastInbound.sender || lead.email;
+
+        const msgHtml = msgs.map(m => {
+          const isIn = m.direction === 'inbound';
+          return `<div class="card" style="margin-bottom:10px; border-left:4px solid ${isIn ? 'var(--primary)' : '#94a3b8'};">
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:6px;">
+              <span>${isIn ? '📩 客户来信 (' + escapeHtml(m.sender) + ')' : '📤 我方发出 (' + escapeHtml(m.sender) + ')'}</span>
+              <span>${escapeHtml(m.created_at)}</span>
+            </div>
+            <div style="white-space:pre-line; line-height:1.55;">${escapeHtml(m.body_original)}</div>
+            ${isIn && m.body_cn ? `
+              <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border-soft); color:var(--primary); font-weight:500; white-space:pre-line;">
+                中文翻译：${escapeHtml(m.body_cn)}
+              </div>
+            ` : ''}
+            ${m.extracted_referral_email ? `
+              <div style="margin-top:8px;" class="pill pill-green">✨ 同事引荐了新采购邮箱：${escapeHtml(m.extracted_referral_email)}（已自动填入下方收件人）</div>
+            ` : ''}
+          </div>`;
+        }).join('');
+
+        document.getElementById('inboxDetailPane').innerHTML = `
+          <div style="margin-bottom:12px;">
+            <strong style="font-size:16px;">${escapeHtml(lead.company_name)} (${escapeHtml(lead.country || '')})</strong>
+            <div style="font-size:12px; color:var(--muted); margin-top:3px;">
+              系统已自动停止群发跟进 · 锁定使用原邮箱 <strong>${escapeHtml(lead.via_account_email || '默认邮箱')}</strong> 回复
+            </div>
+          </div>
+
+          <div style="margin-bottom:16px;">${msgHtml}</div>
+
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+              <strong>人工介入回复（可直接写中文，点右侧按钮一键转成地道 ${escapeHtml(lead.language || '外语')}）</strong>
+              <button class="btn btn-secondary" onclick="translateReplyDraft(${lead.id})">✨ 中文一键转客户母语</button>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+              <div>
+                <label class="label">收件人邮箱</label>
+                <input id="repToEmail" class="input" value="${escapeHtml(targetToEmail)}" />
+              </div>
+              <div>
+                <label class="label">回复标题</label>
+                <input id="repSubject" class="input" value="${escapeHtml(lastInbound.subject || lead.subject || '')}" />
+              </div>
+            </div>
+            <textarea id="repBodyBox" rows="6" class="textarea" placeholder="可以直接在这里输入中文回复内容（比如：感谢回复，附件是我们2027最新仿真花PDF目录与批发报价单，每款2箱起订支持混装...），然后点右上角『中文一键转客户母语』！">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:10px;">
+              <div style="display:flex; flex-direction:column; gap:5px;">
+                ${lead.catalog_pdf_name ? `
+                  <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--primary); font-weight:600; cursor:pointer;">
+                    <input id="repUseDefaultCat" type="checkbox" checked /> 自动附带已上传的产品图册：${escapeHtml(lead.catalog_pdf_name)}
+                  </label>
+                ` : ''}
+                <div>
+                  <label class="label" style="margin-bottom:2px;">或手动选择其他 PDF 目录 / 报价单附件：</label>
+                  <input id="repAttachment" type="file" style="font-size:12px;" />
+                </div>
+              </div>
+              <button class="btn btn-primary" onclick="sendManualReply(${lead.id})">发送人工回复</button>
+            </div>
+          </div>
+        `;
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function translateReplyDraft(leadId) {
+      const box = document.getElementById('repBodyBox');
+      if (!box.value.trim()) return showToast('请先在框里写下中文大意', true);
+      showToast('正在用 Gemini 4 Hydrogen 翻译成地道客户母语...');
+      try {
+        const res = await apiJson(`/api/inbox/${leadId}/translate`, {
+          method: 'POST',
+          body: JSON.stringify({ chinese_text: box.value })
+        });
+        box.value = res.foreign_text || box.value;
+        showToast('已转化为地道商务母语！确认无误即可点发送');
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function sendManualReply(leadId) {
+      const fd = new FormData();
+      fd.append('to_email', document.getElementById('repToEmail').value.trim());
+      fd.append('subject', document.getElementById('repSubject').value.trim());
+      fd.append('body_text', document.getElementById('repBodyBox').value);
+      const defCat = document.getElementById('repUseDefaultCat');
+      fd.append('use_default_catalog', (defCat && defCat.checked) ? '1' : '0');
+      const fileEl = document.getElementById('repAttachment');
+      if (fileEl.files && fileEl.files[0]) {
+        fd.append('attachment', fileEl.files[0]);
+      }
+      showToast('正在发送人工回复邮件...');
+      try {
+        const resp = await fetch(`/api/inbox/${leadId}/reply`, { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || '发送失败');
+        showToast('人工回复已成功发出！');
+        openInboxThread(leadId);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    // ==================== 系统设置、邮箱池与在线更新 ====================
+    function openAddAccountModal() {
+      const prods = (cachedOverview && cachedOverview.products) || [];
+      const activeId = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 0;
+      const sel = document.getElementById('accProdSelect');
+      sel.innerHTML = prods.map(p =>
+        `<option value="${p.id}" ${p.id === activeId ? 'selected' : ''}>仅发【${escapeHtml(p.name)}】专线（推荐，物理隔离）</option>`
+      ).join('') + `<option value="0">全部产品线通用</option>`;
+      const curProd = prods.find(x => x.id === activeId);
+      if (curProd && curProd.brand_name) {
+        document.getElementById('accName').placeholder = `Jay | ${curProd.brand_name}`;
+      }
+      document.getElementById('accountModal').style.display = 'flex';
+    }
+
+    async function loadSettingsForm() {
+      try {
+        const [setRes, accRes] = await Promise.all([
+          apiJson('/api/settings'),
+          apiJson('/api/accounts')
+        ]);
+        const s = setRes.settings || {};
+        document.getElementById('setGeminiKey').value = s.gemini_api_key || '';
+        document.getElementById('setPrimaryModel').value = s.primary_model || 'gemini-4-hydrogen';
+        document.getElementById('setAiInterval').value = s.ai_interval_seconds || '13';
+        document.getElementById('setSerperKey').value = s.serper_api_key || '';
+        document.getElementById('setPreventSleep').checked = s.prevent_sleep !== '0';
+        document.getElementById('setRespectTz').checked = s.respect_timezone !== '0';
+        document.getElementById('setWebhookUrl').value = s.webhook_url || '';
+        document.getElementById('setUpdateUrl').value = s.update_manifest_url || '';
+
+        const accBox = document.getElementById('accountsContainer');
+        const accs = accRes.accounts || [];
+        if (accs.length === 0) {
+          accBox.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted); background:#f8fafc; border-radius:10px;">
+            尚未添加发信邮箱，点击右上角「+ 添加邮箱」填入你的备用免费 Gmail 与 16 位应用专用密码即可
+          </div>`;
+        } else {
+          accBox.innerHTML = accs.map(a => `
+            <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:#fafbfc; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <div style="font-weight:600; font-family:monospace;">
+                  ${a.enabled ? '🟢' : '⏸️'} ${escapeHtml(a.email)}
+                  <span class="pill pill-blue" style="font-family:sans-serif; margin-left:6px;">专线：${escapeHtml(a.product_name || '通用')}</span>
+                  <span class="pill pill-green" style="font-family:sans-serif;">落款：${escapeHtml(a.sender_person_name || 'Jay')}</span>
+                </div>
+                <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">
+                  今日已发 <strong>${a.sent_today} / ${a.daily_limit}</strong> 封 · 间隔 ${a.min_interval_min}~${a.max_interval_min} 分钟 · ${escapeHtml(a.status_note || '')}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="testMailAcc(${a.id})">测试连接</button>
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="toggleMailAcc(${a.id})">${a.enabled ? '暂停' : '启用'}</button>
+                <button class="btn btn-danger" style="padding:4px 9px; font-size:11.5px;" onclick="deleteMailAcc(${a.id})">删除</button>
+              </div>
+            </div>
+          `).join('');
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function submitNewAccount() {
+      const payload = {
+        email: document.getElementById('accEmail').value.trim(),
+        app_password: document.getElementById('accPwd').value.trim(),
+        display_name: document.getElementById('accName').value.trim(),
+        sender_person_name: document.getElementById('accPerson').value.trim() || 'Jay',
+        sender_title: document.getElementById('accTitle').value.trim() || 'Export Manager',
+        product_id: parseInt(document.getElementById('accProdSelect').value || '0', 10),
+        daily_limit: parseInt(document.getElementById('accLimit').value || '15', 10),
+        min_interval_min: parseInt(document.getElementById('accMinInt').value || '12', 10),
+        max_interval_min: parseInt(document.getElementById('accMaxInt').value || '25', 10),
+        smtp_host: document.getElementById('accSmtpHost').value.trim(),
+        smtp_port: parseInt(document.getElementById('accSmtpPort').value || '465', 10),
+        imap_host: document.getElementById('accImapHost').value.trim(),
+        imap_port: parseInt(document.getElementById('accImapPort').value || '993', 10),
+        enabled: 1
+      };
+      try {
+        await apiJson('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
+        document.getElementById('accountModal').style.display = 'none';
+        document.getElementById('accEmail').value = '';
+        document.getElementById('accPwd').value = '';
+        showToast('邮箱添加成功！已绑定专属业务线与人名');
+        loadSettingsForm();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function testMailAcc(id) {
+      showToast('正在验证 SMTP 发信与 IMAP 收信连接...');
+      try {
+        const res = await apiJson(`/api/accounts/${id}/test`, { method: 'POST' });
+        showToast(res.message);
+        loadSettingsForm();
+      } catch (e) {
+        showToast(e.message, true);
+        loadSettingsForm();
+      }
+    }
+
+    async function toggleMailAcc(id) {
+      await apiJson(`/api/accounts/${id}/toggle`, { method: 'POST' });
+      loadSettingsForm();
+      refreshOverview();
+    }
+
+    async function deleteMailAcc(id) {
+      if (!confirm('确定要从发信池移除该邮箱账号吗？')) return;
+      await apiJson(`/api/accounts/${id}`, { method: 'DELETE' });
+      loadSettingsForm();
+      refreshOverview();
+    }
+
+    async function saveAllSettings() {
+      const payload = {
+        gemini_api_key: document.getElementById('setGeminiKey').value.trim(),
+        primary_model: document.getElementById('setPrimaryModel').value.trim() || 'gemini-4-hydrogen',
+        ai_interval_seconds: document.getElementById('setAiInterval').value.trim() || '13',
+        serper_api_key: document.getElementById('setSerperKey').value.trim(),
+        prevent_sleep: document.getElementById('setPreventSleep').checked ? '1' : '0',
+        respect_timezone: document.getElementById('setRespectTz').checked ? '1' : '0',
+        webhook_url: document.getElementById('setWebhookUrl').value.trim(),
+        update_manifest_url: document.getElementById('setUpdateUrl').value.trim()
+      };
+      try {
+        await apiJson('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+        showToast('全部系统设置已保存生效！');
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function testWebhookPush() {
+      const url = document.getElementById('setWebhookUrl').value.trim();
+      if (!url) return showToast('请先粘贴群机器人的 Webhook 地址', true);
+      try {
+        const res = await apiJson('/api/webhook/test', {
+          method: 'POST',
+          body: JSON.stringify({ webhook_url: url, webhook_type: 'feishu' })
+        });
+        showToast(res.message);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function triggerUpdateCheck(isDemo) {
+      try {
+        const res = await apiJson(`/api/update/check?demo=${isDemo ? 'true' : 'false'}`);
+        if (res.has_update) {
+          pendingUpdateUrl = res.download_zip_url || '';
+          pendingUpdateIsDemo = !!res.is_demo;
+          document.getElementById('updateVerText').textContent = `v${res.current_version} → v${res.latest_version}` + (res.is_demo ? ' (弹窗预览)' : '');
+          document.getElementById('updateLogList').innerHTML = (res.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
+          document.getElementById('updatePopup').style.display = 'block';
+        } else {
+          showToast(res.error || res.message || `当前已是最新版本 (v${res.current_version})`);
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function confirmOnlineUpdate() {
+      if (pendingUpdateIsDemo) {
+        document.getElementById('updatePopup').style.display = 'none';
+        return showToast('演示完成！绑定真实 GitHub 更新源后点击即可自动拉取升级');
+      }
+      showToast('正在下载并覆盖升级新版组件，本地客户数据安全保留...');
+      try {
+        const res = await apiJson('/api/update/apply', {
+          method: 'POST',
+          body: JSON.stringify({ download_zip_url: pendingUpdateUrl })
+        });
+        document.getElementById('updatePopup').style.display = 'none';
+        showToast(res.message);
+        setTimeout(() => location.reload(), 1200);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // 启动初始化与定时静默同步
+    refreshOverview();
+    setInterval(refreshOverview, 3500);
+    // 启动 2 秒后自动静默检查一次远程更新（若用户配置了更新地址且有新版则右下角自动弹出）
+    setTimeout(async () => {
+      try {
+        const res = await apiJson('/api/update/check?demo=false');
+        if (res.has_update) {
+          pendingUpdateUrl = res.download_zip_url || '';
+          pendingUpdateIsDemo = false;
+          document.getElementById('updateVerText').textContent = `v${res.current_version} → v${res.latest_version}`;
+          document.getElementById('updateLogList').innerHTML = (res.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
+          document.getElementById('updatePopup').style.display = 'block';
+        }
+      } catch (_) {}
+    }, 2000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,344 @@
+import asyncio
+import base64
+import json
+import re
+import time
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from .config import COUNTRY_PROFILES
+from .database import add_log, get_setting
+from .scraper import scrape_company_website
+
+_rate_lock = asyncio.Lock()
+_last_call_ts: float = 0.0
+_quota_exhausted_models: Dict[str, str] = {}
+
+
+def _extract_json(raw_text: str) -> Dict[str, Any]:
+    txt = (raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    try:
+        return json.loads(txt)
+    except Exception:
+        m = re.search(r"\{[\s\S]*\}", txt)
+        if m:
+            return json.loads(m.group(0))
+        raise ValueError(f"AI 返回结果非有效 JSON: {txt[:200]}")
+
+
+async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float = 0.35) -> Dict[str, Any]:
+    """
+    支持纯文本及多模态（PDF 产品图册 / 产品图片 inlineData）的 Gemini JSON 调用器，
+    内置严格 13 秒防限速与当日配额满自动接力切换机制。
+    """
+    global _last_call_ts
+    api_key = get_setting("gemini_api_key", "").strip()
+    if not api_key:
+        raise ValueError("尚未配置 Gemini API Key，请前往【系统设置】填写")
+
+    primary = get_setting("primary_model", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+    fallback = get_setting("fallback_model", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+    try:
+        min_interval = max(4.0, float(get_setting("ai_interval_seconds", "13") or "13"))
+    except ValueError:
+        min_interval = 13.0
+
+    today = time.strftime("%Y-%m-%d")
+    candidate_chain = []
+    for m in [primary, fallback, "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+        if m and m not in candidate_chain:
+            if _quota_exhausted_models.get(m) == today:
+                continue
+            candidate_chain.append(m)
+    if not candidate_chain:
+        candidate_chain = [primary, fallback]
+
+    async with _rate_lock:
+        elapsed = time.monotonic() - _last_call_ts
+        if elapsed < min_interval:
+            await asyncio.sleep(min_interval - elapsed)
+
+        last_err = ""
+        for model_name in candidate_chain:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            payload = {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {
+                    "temperature": temperature,
+                    "responseMimeType": "application/json",
+                },
+            }
+            try:
+                async with httpx.AsyncClient(timeout=75.0) as client:
+                    resp = await client.post(url, json=payload)
+                _last_call_ts = time.monotonic()
+
+                if resp.status_code == 200:
+                    data = resp.json()
+                    candidates = data.get("candidates") or []
+                    if not candidates:
+                        raise ValueError("模型未返回候选内容")
+                    out_parts = candidates[0].get("content", {}).get("parts", [])
+                    text_out = "".join(p.get("text", "") for p in out_parts)
+                    return _extract_json(text_out)
+
+                if resp.status_code == 429:
+                    err_body = resp.text[:300]
+                    last_err = f"{model_name} 触发速率/配额限制 (429)"
+                    if "PerDay" in err_body or "daily" in err_body.lower():
+                        _quota_exhausted_models[model_name] = today
+                        add_log("AI引擎", f"{model_name} 今日免费次数已满，自动切换备用免费模型继续运行", "warn")
+                        continue
+                    await asyncio.sleep(14.0)
+                    _last_call_ts = time.monotonic()
+                    continue
+
+                if resp.status_code == 404:
+                    last_err = f"模型 {model_name} 不可用 (404)"
+                    continue
+
+                last_err = f"HTTP {resp.status_code}: {resp.text[:220]}"
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+
+        raise RuntimeError(f"Gemini 调用失败: {last_err}")
+
+
+async def call_gemini_json(prompt: str, temperature: float = 0.35) -> Dict[str, Any]:
+    return await call_gemini_parts_json([{"text": prompt}], temperature=temperature)
+
+
+async def analyze_product_catalog_media(file_bytes: bytes, mime_type: str, filename: str) -> Dict[str, Any]:
+    """
+    利用 Gemini 4 Hydrogen 多模态视觉能力直接阅读用户上传的 PDF 产品图册或产品图片，
+    自动提炼主营产品、规格材质卖点、英文品类词与适合开发的目标国家！
+    """
+    if len(file_bytes) > 19 * 1024 * 1024:
+        raise ValueError("单个 PDF 图册或图片请控制在 19MB 以内（若画册过大可导出精选页上传）")
+
+    b64_data = base64.b64encode(file_bytes).decode("ascii")
+    prompt = f"""你是一位顶尖外贸产品总监。请仔细阅读这份我方上传的产品图册/图片文件（文件名：{filename}），包括里面的图片外观、款式系列、材质、尺寸容量、装箱数（PCS/CTN）等视觉与文字细节。
+
+请帮我自动提炼出一份可直接用于外贸 B2B 搜客筛选与写开发信的产品知识档案，严格返回如下 JSON 格式：
+{{
+  "suggested_name": "简短清晰的中文产品线名称（如：塑料家居收纳 / 园艺塑料花盆 / 婚庆仿真花）",
+  "category_en": "准确的英文核心品类词组（逗号分隔，3~6个词组，便于外贸搜索理解）",
+  "selling_points": "分 1、2、3 条用精炼专业的中文总结从图册中看出的核心产品系列、材质工艺、装箱/定制优势（供AI写外语开发信时精准引用）",
+  "target_buyer_profile": "一句话说明最适合采购这套图册产品的海外B端买家类型（如：连锁超市百货进口商、家居收纳批发商、园艺中心批发商等）",
+  "recommended_countries": ["巴西", "墨西哥", "德国", "波兰", "美国"]
+}}"""
+
+    parts = [
+        {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+        {"text": prompt},
+    ]
+    return await call_gemini_parts_json(parts, temperature=0.3)
+
+
+async def analyze_own_website(website_url: str) -> Dict[str, Any]:
+    """一键抓取我方自己的独立站官网（如 www.yingsunplastics.com），自动生成产品卖点档案"""
+    info = await scrape_company_website(website_url)
+    if not info.get("reachable"):
+        raise ValueError(f"无法访问该网址: {info.get('error', '')}")
+
+    prompt = f"""请阅读以下我方外贸独立站官网抓取内容（网址：{website_url}），帮我提炼出精准的产品档案供海外拓客与写开发信使用：
+
+官网内容摘要：
+{info.get('summary_text', '')[:7000]}
+
+严格返回如下 JSON：
+{{
+  "suggested_name": "简短中文产品线名（如：塑料家居）",
+  "brand_name": "从官网识别出的英文品牌或简短商号（不要冗长的省市拼音和 Trading 字眼，例如 Yingsun Plastics）",
+  "category_en": "核心英文产品品类词（逗号分隔）",
+  "selling_points": "分 1、2、3 条用精炼中文总结我方主营产品系列、材质与供应链优势",
+  "contact_whatsapp": "{info.get('phone_whatsapp') or ''}"
+}}"""
+    return await call_gemini_json(prompt, temperature=0.3)
+
+
+async def generate_localized_search_queries(
+    user_prompt: str, mode: str, product: Dict[str, Any]
+) -> Dict[str, Any]:
+    """根据用户输入的中文拓客需求（如：帮我找10家巴西的客户），生成地道母语搜索词并识别目标数量"""
+    countries_hint = ", ".join(product.get("target_countries_list") or ["巴西", "墨西哥", "德国", "波兰", "美国"])
+    mode_desc = (
+        "Google Maps 线下实体批发商/进口商/连锁百货仓储搜索词（格式：当地母语行业批发词 + 主要商业城市名，不加 -负向词）"
+        if mode == "google_maps"
+        else "Google 全球网页搜索词（必须用目标国家的当地母语搜‘批发商/进口商/分销商’，如葡语 Atacadista/Importador、西语 Mayorista/Importadora、德语 Großhandel/Importeur、波兰语 Hurtownia，并在末尾加 -alibaba -amazon -temu -aliexpress -mercadolivre）"
+    )
+
+    prompt = f"""你是一位精通全球小语种 B2B 搜索指令的外贸拓客专家。
+【我方产品】：{product.get('name')} ({product.get('category_en')})
+【产品卖点】：{product.get('selling_points')}
+【默认市场参考】：{countries_hint}
+【用户本次任务指令】：「{user_prompt}」
+【当前搜索模式】：{mode_desc}
+
+要求：
+1. 若用户在指令中明确提到了国家（例如“巴西”），则只针对用户指定的国家生成当地母语搜索词（如巴西必须用纯正葡萄牙语搜塑料家居/日用百货进口商与批发商）；若用户未提具体国家，则按默认市场生成。
+2. 若用户在指令中提到了具体想找几家客户（例如“10家”、“50家”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
+3. 生成 6 到 8 条不同切入角度的高精准度母语搜索词（以便在筛除无邮箱网站后仍有充足搜索词凑够目标有效客户数）。
+严格输出 JSON：
+{{
+  "target_lead_limit": 0,
+  "queries": [
+    {{
+      "country": "国家中文名（如 巴西 / 德国 / 波兰 / 墨西哥 / 美国）",
+      "gl": "两位小写国别码（如 br / de / pl / mx / us / cl / es）",
+      "hl": "两位小写语言码（如 pt / de / pl / es / en）",
+      "language": "当地母语名称（如 葡萄牙语 / 德语 / 波兰语 / 西班牙语 / 英语）",
+      "query": "具体的搜索关键词字符串"
+    }}
+  ]
+}}"""
+    res = await call_gemini_json(prompt, temperature=0.3)
+    queries = res.get("queries") or []
+    valid = []
+    for q in queries[:8]:
+        if q.get("query"):
+            country_cn = q.get("country") or "美国"
+            prof = COUNTRY_PROFILES.get(country_cn, {})
+            valid.append(
+                {
+                    "country": country_cn,
+                    "gl": (q.get("gl") or prof.get("gl") or "us").lower(),
+                    "hl": (q.get("hl") or prof.get("hl") or "en").lower(),
+                    "language": q.get("language") or prof.get("lang") or "英语",
+                    "query": q["query"].strip(),
+                }
+            )
+    return {
+        "target_lead_limit": int(res.get("target_lead_limit") or 0),
+        "queries": valid,
+    }
+
+
+async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, Any]) -> Dict[str, Any]:
+    email = lead.get("email") or ""
+    email_role = lead.get("email_role") or "general"
+    contact_person = lead.get("contact_person") or ""
+    brand_name = product.get("brand_name") or product.get("name") or ""
+    sig_template = product.get("sender_signature") or f"{{SENDER_NAME}} | {{SENDER_TITLE}}\n{brand_name}"
+
+    role_instruction = {
+        "buyer": (
+            "当前邮箱属于【采购部 / 进口部 / 决策人邮箱】（direct_pitch 模式）："
+            "请撰写一封 85~110 词的纯文本当地母语开发信。第1句结合对方官网具体主营业务自然破冰；"
+            "第2句点出我方最契合他的1~2个核心产品与供应链优势（如套叠省海运体积/规格齐全/食品级材质等）；"
+            "结尾用一句低门槛提问做钩子：询问是否方便将最新 PDF 产品目录与批发报价单发给对方参考。"
+        ),
+        "colleague": (
+            "当前邮箱属于【销售部或其他部门同事邮箱】（referral_ask 内部求引荐模式）："
+            "不要发长篇推销！请撰写仅 3 句话（50~75 词）极度礼貌真诚的当地母语『求引荐信』："
+            "第1句礼貌打招呼并提及看到贵司经营的相关家居/花艺业务；"
+            "第2句坦诚说明我们是生产供应商想寄送一份最新产品目录，但在官网上未找到采购部同事邮箱；"
+            "第3句客气请教：能否告知贵司负责该品类采购（Purchasing / Compras / Einkauf）的同事邮箱，或顺手帮忙内部转交？非常感谢！"
+        ),
+        "general": (
+            "当前邮箱属于【公司公用总机邮箱 info@/contato@】（general_route 模式）："
+            "请撰写 75~95 词纯文本当地母语短邮件：开头礼貌请转交采购负责人，"
+            "简明点出我方主营产品与省海运体积混装优势，结尾询问是否愿意接收最新 PDF 目录与批发价目表。"
+        ),
+    }.get(email_role, "")
+
+    prompt = f"""你是一位拥有 15 年经验的顶尖外贸 B2B 客户背调与多语种开发信专家。
+【我方当前独立业务线】：{product.get('name')} | 对外英文商号：{brand_name}
+【核心英文品类】：{product.get('category_en')}
+【核心卖点】：
+{product.get('selling_points')}
+【邮件末尾落款模板（请原样保留其中的 {{SENDER_NAME}} 和 {{SENDER_TITLE}} 占位符，以便发信时自动填入实际发件邮箱对应的业务员姓名！）】：
+{sig_template}
+
+【待评估海外目标公司信息】：
+- 公司名称：{lead.get('company_name')}
+- 网站域名：{lead.get('domain')}
+- 国家参考：{lead.get('country') or '请根据网站内容和域名后缀识别'}
+- 线索来源：{lead.get('source')} | 摘要：{lead.get('raw_snippet')}
+- 官网负责人姓名：{contact_person or '未知'}
+- 目标联系邮箱：{email} （初步角色：{email_role}）
+- 官网抓取正文摘要：
+{lead.get('site_summary') or '（请结合公司名与摘要判断）'}
+
+【严格分级标准（公司对口度 + 邮箱含金量双重考核！）】：
+- "A" 级（80~100分，双满分王炸）：必须同时满足 ① 公司确实是海外本土进口商/批发商/分销商/大型连锁买家；且 ② 当前目标联系邮箱（{email}，初步角色：{email_role}）确实属于『一手采购部 / 进口部 / 供应商管理 / 老板高管个人直属邮箱』（如 compras@, purchasing@, import@, einkauf@, fornecedores@, diretor@ 等）！
+- "B" 级（55~79分，对口潜力池 / 求引荐池）：① 公司业务非常对口，但当前只拿到了销售部（vendas@/sales@）、售后客服（sac@/atendimento@）或前台总机（info@/contato@）邮箱，尚未拿到一手采购邮箱（最高封顶只能给 B 级，绝不能给 A 级！）；或者 ② 公司属于本土自有工厂品牌/区域零售连锁，有贴牌补充潜力。
+- "C" 级（0~54分，淘汰不发信）：中国出口同行/工厂、国际物流货代、电商平台、完全不相关行业、纯个人博客小微店。
+
+【写信铁律（仅当评为 A 或 B 级时生成邮件，C 级留空字符串）】：
+1. 语言选择：必须根据该客户所在国家使用地道自然的当地商务母语（如巴西必须用纯正巴西葡萄牙语 Português do Brasil，墨西哥/智利/西班牙用西班牙语，德国用德语，波兰用波兰语，美英用英语等）。
+2. 第1封纯文本防进垃圾箱，正文不要带 http:// 网址链接；末尾落款请使用上方提供的落款模板，保留 `{{SENDER_NAME}}` 和 `{{SENDER_TITLE}}` 占位符不要擅自替换成别人名字！
+3. 策略指令：{role_instruction}
+4. 在落款后用当地语言附半句极简礼貌免打扰说明。
+5. 同步生成 5 天未回时的第 2 封同线程简短当地母语跟进信（35~55词，同样保留 `{{SENDER_NAME}}` 占位符）。
+
+请严格返回以下 JSON：
+{{
+  "country": "识别出的客户所在国家中文名（如 巴西 / 德国 / 波兰 / 墨西哥 / 美国）",
+  "language": "使用的当地母语名称（如 葡萄牙语 / 德语 / 波兰语 / 西班牙语 / 英语）",
+  "grade": "A 或 B 或 C",
+  "score": 88,
+  "grade_reason": "用一两句通俗中文说明这家公司主营什么、为什么评为该等级",
+  "outreach_angle": "direct_pitch 或 referral_ask 或 general_route",
+  "subject": "当地母语邮件标题",
+  "body_foreign": "发给客户的完整当地母语邮件正文（末尾含 {{SENDER_NAME}} 占位符落款）",
+  "subject_cn": "邮件标题的中文翻译",
+  "body_cn": "邮件正文的中文对照翻译",
+  "followup_body_foreign": "5天未回时的第2封简短母语跟进正文",
+  "followup_body_cn": "第2封跟进正文的中文翻译"
+}}"""
+
+    return await call_gemini_json(prompt, temperature=0.4)
+
+
+async def analyze_incoming_reply(
+    lead: Dict[str, Any], product: Dict[str, Any], reply_subject: str, reply_text: str, sender_person_name: str = "Jay"
+) -> Dict[str, Any]:
+    prompt = f"""你是一位资深外贸跟单专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {product.get('brand_name') or product.get('name')}）预拟地道母语回复草稿。
+【我方产品】：{product.get('name')} | 卖点：{product.get('selling_points')}
+【客户公司】：{lead.get('company_name')} ({lead.get('country')} · 语言：{lead.get('language')})
+【客户最新回信标题】：{reply_subject}
+【客户最新回信原文】：
+{reply_text[:3000]}
+
+意图分类（4选1）：
+- "interested"：索要目录/报价单、询问 MOQ/产品细节或表达合作意向
+- "referral"：对方同事告知了负责采购的同事姓名或新邮箱
+- "ooo"：自动休假回复
+- "unsubscribe"：明确拒绝或要求退订
+
+严格输出 JSON：
+{{
+  "intent": "interested 或 referral 或 ooo 或 unsubscribe",
+  "summary_tag": "6~10字中文摘要",
+  "body_cn": "客户回信全文准确中文翻译",
+  "extracted_referral_email": "若提供了新采购邮箱则提取，否则空字符串",
+  "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟回复草稿（落款签 {sender_person_name}）",
+  "draft_reply_cn": "回复草稿中文说明"
+}}"""
+    return await call_gemini_json(prompt, temperature=0.3)
+
+
+async def translate_chinese_to_customer_lang(
+    chinese_draft: str, lead: Dict[str, Any], product: Dict[str, Any], sender_person_name: str = "Jay"
+) -> Dict[str, str]:
+    brand = product.get("brand_name") or product.get("name") or ""
+    prompt = f"""你是一位母语级外贸谈判翻译专家。
+客户公司：{lead.get('company_name')} ({lead.get('country')})
+目标语言：{lead.get('language') or '英语'}
+我方业务员署名：{sender_person_name} ({brand})
+
+请将以下中文回复大意转化为地道自然的【{lead.get('language') or '英语'}】商务邮件正文（带合适称呼与 {sender_person_name} 落款）：
+「{chinese_draft}」
+
+严格输出 JSON：
+{{
+  "foreign_text": "转化后的完整外语邮件正文",
+  "back_translation_cn": "中文核对译文"
+}}"""
+    return await call_gemini_json(prompt, temperature=0.35)

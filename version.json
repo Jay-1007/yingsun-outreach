@@ -1,0 +1,11 @@
+{
+  "version": "1.2.0",
+  "platform": "windows-x64",
+  "build_date": "2026-12-03",
+  "app_name": "盈顺塑料家居AI拓客",
+  "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
+  "changelog": [
+    "Windows x64 独立专享版 v1.2.0：仅保留【盈顺塑料家居 (Yingsun Plastics)】专线，密钥与数据库完全独立",
+    "已内置绑定 GitHub 远程自动更新通道 (Jay-1007/yingsun-outreach)，支持右下角弹窗一键无缝升级"
+  ]
+}

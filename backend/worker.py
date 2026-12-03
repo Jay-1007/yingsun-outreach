@@ -1,0 +1,867 @@
+import asyncio
+import ctypes
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from typing import Any, Dict, Optional
+
+from .ai_engine import (
+    analyze_incoming_reply,
+    evaluate_and_write_outreach,
+    generate_localized_search_queries,
+)
+from .config import COUNTRY_PROFILES
+from .database import (
+    add_log,
+    get_active_product,
+    get_conn,
+    get_setting,
+    is_corporate_email_duplicate,
+    is_domain_or_company_duplicate,
+    now_str,
+    row_to_dict,
+    rows_to_list,
+    update_settings,
+)
+from .mailer import (
+    fetch_recent_inbox_messages,
+    is_customer_daytime,
+    pick_available_account,
+    send_email_via_account,
+    send_webhook_notification,
+)
+from .scraper import (
+    check_chinese_competitor_signals,
+    clean_and_rank_emails,
+    deep_hunt_emails_via_google,
+    extract_root_domain,
+    is_blocked_platform,
+    lookup_website_for_customs_company,
+    scrape_company_website,
+    serper_google_search,
+)
+
+
+class AutopilotWorker:
+    """
+    全自动挂机核心调度器：
+    1. 管理 macOS 原生 caffeinate 防休眠进程
+    2. 自动执行搜索任务 -> 官网穿透与邮箱提取 -> Gemini 4 Hydrogen 分级与双模板写信
+    3. 自动执行多 Gmail 错峰发第 1 封 -> 5 天未回原邮箱跟进第 2 封
+    4. 定时轮询所有收件箱 IMAP -> 发现回信立即熔断后续跟进并推送群机器人
+    """
+
+    def __init__(self) -> None:
+        self._task: Optional[asyncio.Task] = None
+        self._stop_event = asyncio.Event()
+        self._caffeinate_proc: Optional[subprocess.Popen] = None
+        self._last_imap_poll: float = 0.0
+        self.current_stage: str = "待命"
+
+    def sync_sleep_prevention(self) -> None:
+        enabled = get_setting("autopilot_enabled", "0") == "1"
+        prevent = get_setting("prevent_sleep", "1") == "1"
+        should_hold = enabled and prevent
+
+        if sys.platform == "win32":
+            try:
+                # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001)
+                flag = 0x80000001 if should_hold else 0x80000000
+                ctypes.windll.kernel32.SetThreadExecutionState(flag)
+            except Exception:
+                pass
+            return
+
+        if should_hold and (self._caffeinate_proc is None or self._caffeinate_proc.poll() is not None):
+            try:
+                self._caffeinate_proc = subprocess.Popen(
+                    ["/usr/bin/caffeinate", "-i"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                self._caffeinate_proc = None
+        elif not should_hold and self._caffeinate_proc is not None:
+            try:
+                self._caffeinate_proc.terminate()
+            except Exception:
+                pass
+            self._caffeinate_proc = None
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._stop_event.clear()
+            self._task = asyncio.create_task(self._run_loop())
+
+    async def shutdown(self) -> None:
+        self._stop_event.set()
+        if self._caffeinate_proc is not None:
+            try:
+                self._caffeinate_proc.terminate()
+            except Exception:
+                pass
+            self._caffeinate_proc = None
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    async def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.sync_sleep_prevention()
+                is_on = get_setting("autopilot_enabled", "0") == "1"
+
+                if not is_on:
+                    self.current_stage = "已暂停"
+                    await asyncio.sleep(3.0)
+                    continue
+
+                # 1) 每隔 90 秒优先巡检一次收件箱回信（回信即熔断，优先级最高！）
+                now_ts = asyncio.get_event_loop().time()
+                if now_ts - self._last_imap_poll >= 90.0:
+                    self._last_imap_poll = now_ts
+                    await self.poll_all_inboxes_once()
+
+                # 2) 处理待拆解或待搜索的 Google 拓客任务（每次跑 1 条搜索词，温和不卡顿）
+                did_search = await self._step_search_tasks()
+
+                # 3) 处理老海关 Excel 中缺少官网的记录，联网搜回官网（每次处理 1 家）
+                did_customs_lookup = await self._step_customs_website_lookup()
+
+                # 4) 抓取 1 家已发现官网但尚未抓取邮箱/正文的客户
+                did_scrape = await self._step_scrape_one_lead()
+
+                # 5) 调用 Gemini 4 Hydrogen 对 1 家已抓到有效邮箱的客户进行分级与写信（内置 13 秒节流）
+                did_ai = await self._step_ai_grade_one_lead()
+
+                # 6) 检查发信与自动跟进队列（若账号池冷却完毕且处于客户白天，投递 1 封）
+                did_send = await self._step_dispatch_one_email()
+
+                if not any([did_search, did_customs_lookup, did_scrape, did_ai, did_send]):
+                    self.current_stage = "后台巡航监控回信与排期中"
+                    await asyncio.sleep(5.0)
+                else:
+                    await asyncio.sleep(1.5)
+
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                add_log("系统", f"后台循环捕获异常并已自动恢复: {exc}", "warn")
+                await asyncio.sleep(6.0)
+
+    async def _step_search_tasks(self) -> bool:
+        serper_key = get_setting("serper_api_key", "").strip()
+        gemini_key = get_setting("gemini_api_key", "").strip()
+        if not serper_key:
+            return False
+
+        with get_conn() as conn:
+            task = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM search_tasks WHERE status IN ('pending', 'running') ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            )
+        if not task:
+            return False
+
+        product = get_active_product()
+        with get_conn() as conn:
+            p_row = conn.execute("SELECT * FROM products WHERE id = ?", (task["product_id"],)).fetchone()
+            if p_row:
+                product = row_to_dict(p_row)
+                try:
+                    product["target_countries_list"] = json.loads(product.get("target_countries") or "[]")
+                except Exception:
+                    product["target_countries_list"] = []
+
+        raw_q = json.loads(task.get("queries_json") or "[]")
+        if isinstance(raw_q, dict):
+            queries = raw_q.get("queries") or []
+            target_limit = int(raw_q.get("target_lead_limit") or 0)
+        else:
+            queries = raw_q
+            target_limit = 0
+
+        if not queries:
+            if not gemini_key:
+                return False
+            self.current_stage = "正在用 AI 生成各国母语搜索词..."
+            try:
+                q_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product)
+                queries = q_plan.get("queries") or []
+                target_limit = int(q_plan.get("target_lead_limit") or 0)
+            except Exception as exc:
+                add_log("拓客搜索", f"生成多语种搜索词失败: {exc}", "warn")
+                with get_conn() as conn:
+                    conn.execute("UPDATE search_tasks SET status = 'failed' WHERE id = ?", (task["id"],))
+                return False
+
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE search_tasks SET queries_json = ?, total_queries = ?, status = 'running' WHERE id = ?",
+                    (json.dumps({"target_lead_limit": target_limit, "queries": queries}, ensure_ascii=False), len(queries), task["id"]),
+                )
+            add_log("拓客搜索", f"已拆解 {len(queries)} 组本土母语搜索词，开始自动搜客", "info")
+
+        idx = int(task.get("completed_queries") or 0)
+        # 按『最终筛出的带有效邮箱 A/B 级可用买家数』判断是否已达成用户目标家数！
+        if target_limit > 0:
+            with get_conn() as conn:
+                qualified_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND created_at >= ? AND grade IN ('A', 'B')",
+                    (task["product_id"], task["created_at"]),
+                ).fetchone()["c"]
+                pending_digest_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND created_at >= ? AND status IN ('discovered', 'scraped')",
+                    (task["product_id"], task["created_at"]),
+                ).fetchone()["c"]
+
+            if qualified_cnt >= target_limit:
+                with get_conn() as conn:
+                    conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
+                add_log("目标达成", f"已完成任务目标：实打实筛满 {qualified_cnt} 家带有效活邮箱的可用买家！", "success")
+                return False
+
+            # 若手头待抓取/待分级的候选网站加上已合格数已够目标值，先把手头网站消化完再决定要不要搜下一条词（省搜索额度）
+            if pending_digest_cnt > 0 and (qualified_cnt + pending_digest_cnt) >= target_limit:
+                return False
+
+        if idx >= len(queries):
+            with get_conn() as conn:
+                conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
+            return False
+
+        q_obj = queries[idx]
+        self.current_stage = f"正在搜索 {q_obj['country']}: {q_obj['query']}"
+        try:
+            items = await serper_google_search(
+                q_obj["query"],
+                api_key=serper_key,
+                mode=task["mode"],
+                gl=q_obj["gl"],
+                hl=q_obj["hl"],
+                num=20,
+            )
+        except Exception as exc:
+            add_log("拓客搜索", f"Serper 搜索异常 ({q_obj['query']}): {exc}", "warn")
+            with get_conn() as conn:
+                conn.execute("UPDATE search_tasks SET status = 'paused' WHERE id = ?", (task["id"],))
+            return False
+
+        added = 0
+        # 每次搜回一批候选网站（允许比剩余缺口多抓一倍余量以抵消无邮箱损耗）
+        batch_cap = max(12, target_limit * 2) if target_limit > 0 else 25
+        for it in items:
+            if added >= batch_cap:
+                break
+            dom = it.get("domain") or ""
+            if not dom or is_domain_or_company_duplicate(dom, it.get("company_name", ""), int(task["product_id"])):
+                continue
+            with get_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO leads (
+                        product_id, company_name, domain, website, country, language,
+                        source, raw_snippet, phone_whatsapp, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?)
+                    """,
+                    (
+                        task["product_id"],
+                        it["company_name"],
+                        dom,
+                        it["website"],
+                        q_obj["country"],
+                        q_obj["language"],
+                        it["source"],
+                        it.get("snippet", ""),
+                        it.get("phone", ""),
+                        now_str(),
+                    ),
+                )
+            added += 1
+
+        new_done = idx + 1
+        new_status = "done" if new_done >= len(queries) else "running"
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE search_tasks SET completed_queries = ?, found_count = found_count + ?, status = ? WHERE id = ?",
+                (new_done, added, new_status, task["id"]),
+            )
+        add_log("拓客搜索", f"[{q_obj['country']}] 搜索词「{q_obj['query']}」新增入库 {added} 家去重后潜在网站", "info")
+        return True
+
+    async def _step_customs_website_lookup(self) -> bool:
+        serper_key = get_setting("serper_api_key", "").strip()
+        if not serper_key:
+            return False
+
+        with get_conn() as conn:
+            lead = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM leads WHERE status = 'customs_need_web' ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            )
+        if not lead:
+            return False
+
+        self.current_stage = f"海关数据核验：正在联网查找 {lead['company_name']} 官网..."
+        prof = COUNTRY_PROFILES.get(lead.get("country") or "", {})
+        gl = prof.get("gl", "us")
+        try:
+            found = await lookup_website_for_customs_company(
+                lead["company_name"], lead.get("country") or "", api_key=serper_key, gl=gl
+            )
+        except Exception as exc:
+            add_log("海关拓客", f"查找海关买家官网异常: {exc}", "warn")
+            return False
+
+        batch_id = int(lead.get("batch_id") or 0)
+        if not found or not found.get("domain"):
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = '联网未查到现存官方网站（疑似停业或无独立站）' WHERE id = ?",
+                    (lead["id"],),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+            return True
+
+        dom = found["domain"]
+        # 检查是否与历史已联系域名撞车
+        with get_conn() as conn:
+            dup = conn.execute(
+                "SELECT id FROM leads WHERE lower(domain) = ? AND id != ? LIMIT 1",
+                (dom.lower(), lead["id"]),
+            ).fetchone()
+            if dup:
+                conn.execute(
+                    "UPDATE leads SET domain = ?, website = ?, status = 'filtered', grade = 'C', grade_reason = '与历史客户库域名重复，自动防撞车跳过' WHERE id = ?",
+                    (dom, found["website"], lead["id"]),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+                return True
+
+            conn.execute(
+                "UPDATE leads SET domain = ?, website = ?, raw_snippet = ?, status = 'discovered' WHERE id = ?",
+                (
+                    dom,
+                    found["website"],
+                    (lead.get("raw_snippet", "") + " | " + found.get("snippet", "")).strip(" |"),
+                    lead["id"],
+                ),
+            )
+        return True
+
+    async def _step_scrape_one_lead(self) -> bool:
+        with get_conn() as conn:
+            lead = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM leads WHERE status = 'discovered' ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            )
+        if not lead:
+            return False
+
+        self.current_stage = f"正在抓取客户官网与穿透联系页: {lead['domain']}"
+        product = get_active_product()
+        batch_id = int(lead.get("batch_id") or 0)
+
+        if is_blocked_platform(lead.get("website") or lead.get("domain") or ""):
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = '第三方平台或黄页目录站，自动跳过' WHERE id = ?",
+                    (lead["id"],),
+                )
+            return True
+
+        info = await scrape_company_website(lead.get("website") or lead.get("domain"))
+        if not info.get("reachable"):
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                    (f"官网无法访问或已失效 ({info.get('error', '')[:60]})", lead["id"]),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+            return True
+
+        comp_hit = check_chinese_competitor_signals(
+            info.get("summary_text", ""), product.get("exclude_keywords", "")
+        )
+        if comp_hit:
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                    (f"硬过滤拦截（{comp_hit}），0 Token 消耗直接淘汰", lead["id"]),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+            add_log("硬过滤", f"拦截疑似同行/排除特征网站 {lead['domain']} ({comp_hit})", "info")
+            return True
+
+        best_email = info.get("best_email") or lead.get("email") or ""
+        best_role = info.get("best_role", "general")
+        all_emails_list = list(info.get("all_emails") or [])
+
+        # 全网猎头补刀：若官网未找到邮箱，或未找到一手『采购/进口/老板 (buyer)』邮箱，自动去 Google 补搜一次！
+        serper_key = get_setting("serper_api_key", "").strip()
+        if (not best_email or best_role != "buyer") and serper_key and lead.get("domain"):
+            prof = COUNTRY_PROFILES.get(lead.get("country") or "", {})
+            self.current_stage = f"全网深挖采购邮箱: @{lead['domain']}"
+            hunted = await deep_hunt_emails_via_google(lead["domain"], api_key=serper_key, gl=prof.get("gl", "us"))
+            if hunted:
+                merged_raw = [x["email"] for x in hunted] + all_emails_list + ([best_email] if best_email else [])
+                reranked = clean_and_rank_emails(merged_raw, lead["domain"])
+                if reranked:
+                    old_role = best_role
+                    best_email = reranked[0]["email"]
+                    best_role = reranked[0]["role"]
+                    all_emails_list = [x["email"] for x in reranked[:6]]
+                    if best_role == "buyer" and old_role != "buyer":
+                        add_log("深挖成功", f"全网补刀为 {lead['company_name']} 挖出一手采购/决策人邮箱: {best_email}", "success")
+
+        if not best_email:
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET site_summary = ?, phone_whatsapp = COALESCE(NULLIF(?, ''), phone_whatsapp), status = 'filtered', grade = 'C', grade_reason = '官网及全网反查均未找到有效存活邮箱' WHERE id = ?",
+                    (info.get("summary_text", ""), info.get("phone_whatsapp", ""), lead["id"]),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+            return True
+
+        # 同集团企业邮箱后缀防重检查（避免同一家母公司的多个商城子域名重复发信）
+        dup_mail_reason = is_corporate_email_duplicate(best_email, int(lead["product_id"]), int(lead["id"]))
+        if dup_mail_reason:
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET email = ?, status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                    (best_email, dup_mail_reason, lead["id"]),
+                )
+                if batch_id > 0:
+                    conn.execute(
+                        "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+                        (batch_id,),
+                    )
+            add_log("同集团去重", dup_mail_reason, "info")
+            return True
+
+        with get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE leads SET
+                    site_summary = ?,
+                    email = ?,
+                    email_role = ?,
+                    all_emails = ?,
+                    mx_valid = 1,
+                    phone_whatsapp = COALESCE(NULLIF(?, ''), phone_whatsapp),
+                    contact_person = ?,
+                    status = 'scraped'
+                WHERE id = ?
+                """,
+                (
+                    info.get("summary_text", ""),
+                    best_email,
+                    best_role,
+                    json.dumps(all_emails_list or [best_email], ensure_ascii=False),
+                    info.get("phone_whatsapp", ""),
+                    info.get("contact_person", ""),
+                    lead["id"],
+                ),
+            )
+            if batch_id > 0:
+                conn.execute(
+                    "UPDATE customs_batches SET valid_email_count = valid_email_count + 1 WHERE id = ?",
+                    (batch_id,),
+                )
+        return True
+
+    async def _step_ai_grade_one_lead(self) -> bool:
+        if not get_setting("gemini_api_key", "").strip():
+            return False
+
+        with get_conn() as conn:
+            lead = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM leads WHERE status = 'scraped' ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            )
+        if not lead:
+            return False
+
+        product = get_active_product()
+        with get_conn() as conn:
+            p_row = conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()
+            if p_row:
+                product = row_to_dict(p_row)
+
+        self.current_stage = f"AI 正在评估分级并撰写母语信: {lead['company_name']}"
+        try:
+            ai_res = await evaluate_and_write_outreach(lead, product)
+        except Exception as exc:
+            add_log("AI分级", f"评估客户 {lead['domain']} 时暂缓: {exc}", "warn")
+            await asyncio.sleep(5.0)
+            return False
+
+        grade = str(ai_res.get("grade") or "C").upper().strip()
+        if grade not in ("A", "B", "C"):
+            grade = "C"
+
+        raw_score = int(ai_res.get("score") or 0)
+        reason_txt = (ai_res.get("grade_reason") or "").strip()
+
+        # 硬核定级锁：没有一手精准采购/进口/老板直属邮箱 (email_role != 'buyer')，最高严格封顶 B 级！
+        if grade == "A" and lead.get("email_role") != "buyer":
+            grade = "B"
+            raw_score = min(raw_score, 78)
+            reason_txt = f"【对口买家·因仅获客服/销售邮箱封顶B级求引荐】{reason_txt}"
+
+        # B级求引荐客户在 A级发完后也可支持递补发信（默认开启递补排队，发信引擎严格优先发 A 级！）
+        auto_b = get_setting("auto_send_b_grade", "1") == "1"
+        if grade == "A" or (grade == "B" and auto_b):
+            next_status = "queued"
+        elif grade == "B":
+            next_status = "standby_b"
+        else:
+            next_status = "filtered"
+
+        batch_id = int(lead.get("batch_id") or 0)
+        country_cn = ai_res.get("country") or lead.get("country") or ""
+        lang_name = ai_res.get("language") or lead.get("language") or ""
+        angle = ai_res.get("outreach_angle") or ("referral_ask" if lead.get("email_role") != "buyer" else "direct_pitch")
+
+        with get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE leads SET
+                    country = ?,
+                    language = ?,
+                    grade = ?,
+                    score = ?,
+                    grade_reason = ?,
+                    outreach_angle = ?,
+                    subject = ?,
+                    body_foreign = ?,
+                    subject_cn = ?,
+                    body_cn = ?,
+                    followup_body_foreign = ?,
+                    followup_body_cn = ?,
+                    status = ?
+                WHERE id = ?
+                """,
+                (
+                    country_cn,
+                    lang_name,
+                    grade,
+                    raw_score,
+                    reason_txt,
+                    angle,
+                    ai_res.get("subject") or "",
+                    ai_res.get("body_foreign") or "",
+                    ai_res.get("subject_cn") or "",
+                    ai_res.get("body_cn") or "",
+                    ai_res.get("followup_body_foreign") or "",
+                    ai_res.get("followup_body_cn") or "",
+                    next_status,
+                    lead["id"],
+                ),
+            )
+            if batch_id > 0:
+                conn.execute(
+                    "UPDATE customs_batches SET processed_count = processed_count + 1, grade_a_count = grade_a_count + ? WHERE id = ?",
+                    (1 if grade == "A" else 0, batch_id),
+                )
+                # 检查该批次海关数据是否已全部处理完
+                b_row = conn.execute(
+                    "SELECT COUNT(*) AS rem FROM leads WHERE batch_id = ? AND status IN ('customs_need_web', 'discovered', 'scraped')",
+                    (batch_id,),
+                ).fetchone()
+                if b_row and b_row["rem"] == 0:
+                    conn.execute("UPDATE customs_batches SET status = 'done' WHERE id = ?", (batch_id,))
+
+        angle_cn = "求引荐话术" if angle == "referral_ask" else "主力开发信"
+        add_log(
+            "AI分级",
+            f"完成 {lead['company_name']} ({country_cn}) 背调 → 【{grade}级】{ai_res.get('grade_reason', '')[:45]}（已生成{lang_name}{angle_cn}）",
+            "success" if grade == "A" else "info",
+        )
+        return True
+
+    async def _step_dispatch_one_email(self) -> bool:
+        now_dt = datetime.now()
+        now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+        # 先检查是否有到期需要发第 2 封自动跟进的老客户（未回信且已满 5 天）
+        with get_conn() as conn:
+            follow_candidates = rows_to_list(
+                conn.execute(
+                    """
+                    SELECT * FROM leads
+                    WHERE status = 'sent_1'
+                      AND replied_at = ''
+                      AND next_action_at != ''
+                      AND next_action_at <= ?
+                      AND followup_body_foreign != ''
+                    ORDER BY next_action_at ASC LIMIT 8
+                    """,
+                    (now_s,),
+                ).fetchall()
+            )
+
+        for fc in follow_candidates:
+            if not is_customer_daytime(fc.get("country", "")):
+                continue
+            acc = pick_available_account(locked_account_id=int(fc.get("assigned_account_id") or 0))
+            if not acc:
+                continue
+            subj = fc["subject"] if fc["subject"].lower().startswith("re:") else f"Re: {fc['subject']}"
+            try:
+                msg_id = await send_email_via_account(
+                    acc,
+                    to_email=fc["email"],
+                    subject=subj,
+                    body_text=fc["followup_body_foreign"],
+                    in_reply_to=fc.get("first_message_id") or "",
+                )
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE leads SET status = 'sent_2', followup_count = followup_count + 1, last_sent_at = ?, next_action_at = '' WHERE id = ?",
+                        (now_str(), fc["id"]),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
+                        VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            fc["id"], acc["id"], acc["email"], fc["email"],
+                            subj, fc["followup_body_foreign"], fc.get("followup_body_cn", ""), msg_id, now_str(),
+                        ),
+                    )
+                add_log("自动跟进", f"使用原账号 {acc['email']} 向 {fc['company_name']} 发送了第 2 封母语跟进信", "info")
+                return True
+            except Exception as exc:
+                add_log("发信异常", f"跟进邮件发送失败 ({acc['email']}): {exc}", "warn")
+                return False
+
+        # 再检查排队待发第 1 封开发信的新客户（永远严格优先发 A 级真采购客户，A 级发空后才递补发 B 级求引荐！）
+        with get_conn() as conn:
+            queued_leads = rows_to_list(
+                conn.execute(
+                    "SELECT * FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' ORDER BY CASE WHEN grade = 'A' THEN 0 ELSE 1 END, score DESC, id ASC LIMIT 20"
+                ).fetchall()
+            )
+
+        if not queued_leads:
+            return False
+
+        target_lead = None
+        acc = None
+        for ql in queued_leads:
+            if not is_customer_daytime(ql.get("country", "")):
+                continue
+            cand_acc = pick_available_account(locked_account_id=0, product_id=int(ql.get("product_id") or 0))
+            if cand_acc:
+                target_lead = ql
+                acc = cand_acc
+                break
+        if not target_lead or not acc:
+            return False
+
+        product = get_active_product()
+        followup_days = int(product.get("followup_days") or 5)
+        next_follow_str = (datetime.now() + timedelta(days=followup_days)).strftime("%Y-%m-%d %H:%M:%S")
+
+        self.current_stage = f"正在通过 {acc['email']} 向 {target_lead['company_name']} 发送开发信..."
+        try:
+            msg_id = await send_email_via_account(
+                acc,
+                to_email=target_lead["email"],
+                subject=target_lead["subject"],
+                body_text=target_lead["body_foreign"],
+            )
+            with get_conn() as conn:
+                conn.execute(
+                    """
+                    UPDATE leads SET
+                        status = 'sent_1',
+                        assigned_account_id = ?,
+                        first_message_id = ?,
+                        last_sent_at = ?,
+                        next_action_at = ?
+                    WHERE id = ?
+                    """,
+                    (acc["id"], msg_id, now_str(), next_follow_str, target_lead["id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
+                    VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        target_lead["id"], acc["id"], acc["email"], target_lead["email"],
+                        target_lead["subject"], target_lead["body_foreign"], target_lead.get("body_cn", ""), msg_id, now_str(),
+                    ),
+                )
+            add_log(
+                "错峰发信",
+                f"[{acc['email']}] 已向 {target_lead['country']} 客户 {target_lead['company_name']} ({target_lead['email']}) 投递第 1 封开发信",
+                "success",
+            )
+            return True
+        except Exception as exc:
+            with get_conn() as conn:
+                conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", (f"异常: {str(exc)[:40]}", acc["id"]))
+            add_log("发信异常", f"账号 {acc['email']} 发送失败: {exc}", "warn")
+            return False
+
+    async def poll_all_inboxes_once(self) -> int:
+        """轮询所有启用邮箱的收件箱，一旦匹配到客户回信立即熔断后续跟进并推送通知"""
+        with get_conn() as conn:
+            accounts = rows_to_list(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1").fetchall())
+        if not accounts:
+            return 0
+
+        new_replies = 0
+        product = get_active_product()
+
+        for acc in accounts:
+            try:
+                inbox_items = await fetch_recent_inbox_messages(acc)
+            except Exception:
+                continue
+
+            for item in inbox_items:
+                msg_id_hdr = item.get("message_id") or ""
+                from_em = item.get("from_email") or ""
+                from_dom = item.get("from_domain") or ""
+                if not from_em:
+                    continue
+
+                with get_conn() as conn:
+                    if msg_id_hdr:
+                        exists = conn.execute(
+                            "SELECT id FROM messages WHERE message_id_header = ? LIMIT 1", (msg_id_hdr,)
+                        ).fetchone()
+                        if exists:
+                            continue
+
+                    # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
+                    lead_row = conn.execute(
+                        "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)
+                    ).fetchone()
+                    if not lead_row and from_dom and from_dom not in ("gmail.com", "yahoo.com", "hotmail.com", "outlook.com"):
+                        lead_row = conn.execute(
+                            "SELECT * FROM leads WHERE lower(domain) = ? AND status IN ('sent_1', 'sent_2', 'replied') ORDER BY id DESC LIMIT 1",
+                            (from_dom,),
+                        ).fetchone()
+
+                if not lead_row:
+                    continue
+
+                lead = row_to_dict(lead_row)
+                # 用 AI 分析回信意图与中文翻译
+                intent = "interested"
+                summary_tag = "客户新回信"
+                body_cn = item["body"]
+                referral_em = ""
+                draft_reply = ""
+
+                if get_setting("gemini_api_key", "").strip():
+                    try:
+                        ai_rep = await analyze_incoming_reply(lead, product, item["subject"], item["body"])
+                        intent = ai_rep.get("intent") or "interested"
+                        summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
+                        body_cn = ai_rep.get("body_cn") or item["body"]
+                        referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
+                        draft_reply = ai_rep.get("draft_reply_foreign") or ""
+                    except Exception:
+                        pass
+
+                with get_conn() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO messages (
+                            lead_id, account_id, direction, sender, recipient,
+                            subject, body_original, body_cn, ai_draft_reply,
+                            intent, extracted_referral_email, message_id_header, created_at
+                        ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            lead["id"], acc["id"], from_em, acc["email"],
+                            item["subject"], item["body"], body_cn, draft_reply,
+                            intent, referral_em, msg_id_hdr or f"local-{now_str()}-{from_em}", now_str(),
+                        ),
+                    )
+
+                    if intent == "unsubscribe":
+                        conn.execute(
+                            "UPDATE leads SET status = 'blacklisted', next_action_at = '', reply_intent = '客户要求退订' WHERE id = ?",
+                            (lead["id"],),
+                        )
+                        add_log("退订拦截", f"客户 {lead['company_name']} 回复退订/不需要，已自动永久拉黑停发", "warn")
+                    elif intent == "ooo":
+                        # 休假自动回复：顺延跟进时间 5 天，不打扰人工
+                        delay_dt = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
+                        conn.execute(
+                            "UPDATE leads SET next_action_at = ?, reply_intent = '休假自动回复' WHERE id = ?",
+                            (delay_dt, lead["id"]),
+                        )
+                    else:
+                        # 真实意向回信或同事成功引荐采购邮箱 -> 立即熔断自动跟进，转人工接管！
+                        conn.execute(
+                            """
+                            UPDATE leads SET
+                                status = 'replied',
+                                next_action_at = '',
+                                replied_at = ?,
+                                reply_intent = ?,
+                                unread_reply = 1,
+                                assigned_account_id = CASE WHEN assigned_account_id = 0 THEN ? ELSE assigned_account_id END
+                            WHERE id = ?
+                            """,
+                            (now_str(), summary_tag, acc["id"], lead["id"]),
+                        )
+                        new_replies += 1
+
+                if intent in ("interested", "referral"):
+                    add_log(
+                        "收到回信",
+                        f"客户 {lead['company_name']} ({lead['country']}) 已回信【{summary_tag}】！已停止自动跟进并转人工",
+                        "success",
+                    )
+                    await send_webhook_notification(
+                        title="收到海外客户意向回信",
+                        company=lead["company_name"],
+                        country=lead.get("country") or "",
+                        intent_tag=summary_tag,
+                        customer_email=referral_em or from_em,
+                        body_cn=body_cn,
+                        via_account=acc["email"],
+                    )
+
+        return new_replies
+
+
+worker = AutopilotWorker()

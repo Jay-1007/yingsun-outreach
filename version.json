@@ -1,12 +1,12 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "platform": "windows-x64",
   "build_date": "2026-12-04",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "支持安装至自定义磁盘目录并将 userdata 数据集中存放",
-    "新增独立图形化卸载程序 Uninstall.exe"
+    "移除测试预览按钮",
+    "每次打开软件及后台运行时自动检测新版本并弹窗推送，支持自主选择立即更新或暂不更新"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -16,12 +16,12 @@
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
     "backend/mailer.py": "12daa065e5583d22dbb837029fc6c6b0bf7c97f0dc38fcefba46f015034176c9",
-    "backend/main.py": "94da0e485bbe4eadb9f0ec03b67729687dcd6a2c5357434ca650f973087bc9e2",
+    "backend/main.py": "e1941eef9e12b754fa498bc569e131d9011dfa7abc2641e24aa5b93e58e6b7b4",
     "backend/scraper.py": "a12447a68332373e87c03c0c475cb7d74ee668287969cbf2cb3a7026b68e1d80",
-    "backend/updater.py": "a1c4cd693aaf9a7f32258499e08878368150a2e6358ecd5b53dff89210b0ec81",
+    "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
     "backend/worker.py": "bdb449895ecc22d469bffc118a8fc239f636216061b5e5bef1177d3b00596159",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "4ec01664a79de85c45cb6261560715efd98dde2ca8573685a5e84659034520ef"
+    "frontend/index.html": "93f7eb2c0694ce58a3bc6bda5499ab2cd98caaf8a0d8fa8bb9d39d162da33e33"
   }
 }

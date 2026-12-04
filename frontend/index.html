@@ -247,13 +247,14 @@
 
   <!-- 右下角自动更新提示弹窗 -->
   <div id="updatePopup" class="update-popup">
-    <div style="font-weight:700; font-size:13.5px; display:flex; align-items:center; gap:6px;">
-      <span>⬇️ 发现新版本</span>
+    <div style="font-weight:700; font-size:13.5px; display:flex; justify-content:space-between; align-items:center;">
+      <span>⬇️ 发现新版本更新</span>
+      <button onclick="dismissUpdatePopup()" style="color:var(--muted); font-size:15px;">✕</button>
     </div>
-    <div id="updateVerText" style="color:var(--muted); font-size:12px; margin-top:4px;">v1.0.0 → v1.0.1</div>
+    <div id="updateVerText" style="color:var(--muted); font-size:12px; margin-top:4px;">v1.2.3 → v1.2.4</div>
     <ul id="updateLogList" style="margin:8px 0 12px; padding-left:18px; font-size:12px; color:var(--text); line-height:1.5;"></ul>
     <div style="display:flex; justify-content:flex-end; gap:8px;">
-      <button class="btn btn-secondary" onclick="document.getElementById('updatePopup').style.display='none'">稍后</button>
+      <button class="btn btn-secondary" onclick="dismissUpdatePopup()">暂不更新</button>
       <button id="btnDoUpdate" class="btn btn-primary" onclick="confirmOnlineUpdate()">立即更新</button>
     </div>
   </div>
@@ -728,16 +729,15 @@
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <div>
                   <div style="font-size:14px; font-weight:700;">软件在线自动更新</div>
-                  <div style="font-size:12px; color:var(--muted);">更新只升级功能，本地客户资料与设置保存在独立目录绝不丢失</div>
+                  <div style="font-size:12px; color:var(--muted);">每次打开软件及后台运行时会自动检测新版本并弹窗推送，客户数据安全保留</div>
                 </div>
                 <div style="display:flex; gap:6px;">
-                  <button class="btn btn-secondary" onclick="triggerUpdateCheck(true)">预览弹窗效果</button>
-                  <button class="btn btn-secondary" onclick="triggerUpdateCheck(false)">检查更新</button>
+                  <button class="btn btn-secondary" onclick="triggerUpdateCheck()">检查更新</button>
                 </div>
               </div>
               <div>
-                <label class="label">远程版本更新源地址（可选，绑定你的 GitHub version.json 地址）</label>
-                <input id="setUpdateUrl" class="input" placeholder="https://raw.githubusercontent.com/你的仓库/main/version.json" />
+                <label class="label">远程版本更新源地址（已默认内置官方仓库通道，留空即可自动推送）</label>
+                <input id="setUpdateUrl" class="input" placeholder="已默认绑定官方 GitHub 自动更新源，无需手动修改" />
               </div>
               <div style="margin-top:14px; display:flex; justify-content:flex-end;">
                 <button class="btn btn-primary" onclick="saveAllSettings()">保存全部设置</button>
@@ -1734,15 +1734,30 @@
       }
     }
 
-    async function triggerUpdateCheck(isDemo) {
+    let latestDetectedVer = '';
+    let dismissedUpdateVer = '';
+
+    function showUpdateCard(res) {
+      pendingUpdateUrl = res.download_zip_url || '';
+      latestDetectedVer = res.latest_version || '';
+      document.getElementById('updateVerText').textContent = `v${res.current_version} → v${res.latest_version}`;
+      document.getElementById('updateLogList').innerHTML = (res.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
+      document.getElementById('updatePopup').style.display = 'block';
+    }
+
+    function dismissUpdatePopup() {
+      if (latestDetectedVer) {
+        dismissedUpdateVer = latestDetectedVer;
+      }
+      document.getElementById('updatePopup').style.display = 'none';
+    }
+
+    async function triggerUpdateCheck() {
       try {
-        const res = await apiJson(`/api/update/check?demo=${isDemo ? 'true' : 'false'}`);
+        const res = await apiJson('/api/update/check');
         if (res.has_update) {
-          pendingUpdateUrl = res.download_zip_url || '';
-          pendingUpdateIsDemo = !!res.is_demo;
-          document.getElementById('updateVerText').textContent = `v${res.current_version} → v${res.latest_version}` + (res.is_demo ? ' (弹窗预览)' : '');
-          document.getElementById('updateLogList').innerHTML = (res.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
-          document.getElementById('updatePopup').style.display = 'block';
+          dismissedUpdateVer = '';
+          showUpdateCard(res);
         } else {
           showToast(res.error || res.message || `当前已是最新版本 (v${res.current_version})`);
         }
@@ -1751,10 +1766,23 @@
       }
     }
 
+    async function silentAutoCheckUpdate() {
+      try {
+        const res = await apiJson('/api/update/check');
+        if (res.has_update && res.latest_version !== dismissedUpdateVer) {
+          showUpdateCard(res);
+        }
+        return !res.error;
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function confirmOnlineUpdate() {
-      if (pendingUpdateIsDemo) {
-        document.getElementById('updatePopup').style.display = 'none';
-        return showToast('演示完成！绑定真实 GitHub 更新源后点击即可自动拉取升级');
+      const btn = document.getElementById('btnDoUpdate');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '升级中...';
       }
       showToast('正在下载并校验 SHA-256 哈希签名，本地客户数据安全保留...');
       try {
@@ -1777,6 +1805,10 @@
         }, 900);
       } catch (e) {
         showToast(e.message, true);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '立即更新';
+        }
       }
     }
 
@@ -1791,19 +1823,15 @@
     // 启动初始化与定时静默同步
     refreshOverview();
     setInterval(refreshOverview, 3500);
-    // 启动 2 秒后自动静默检查一次远程更新（若用户配置了更新地址且有新版则右下角自动弹出）
+
+    // 打开软件立即自动检查新版本（若刚开机网络未就绪则 12 秒后自动补查一次），并在运行中每 15 分钟静默巡检新推送
     setTimeout(async () => {
-      try {
-        const res = await apiJson('/api/update/check?demo=false');
-        if (res.has_update) {
-          pendingUpdateUrl = res.download_zip_url || '';
-          pendingUpdateIsDemo = false;
-          document.getElementById('updateVerText').textContent = `v${res.current_version} → v${res.latest_version}`;
-          document.getElementById('updateLogList').innerHTML = (res.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
-          document.getElementById('updatePopup').style.display = 'block';
-        }
-      } catch (_) {}
-    }, 2000);
+      const ok = await silentAutoCheckUpdate();
+      if (!ok) {
+        setTimeout(silentAutoCheckUpdate, 12000);
+      }
+    }, 1200);
+    setInterval(silentAutoCheckUpdate, 15 * 60 * 1000);
   </script>
 </body>
 </html>

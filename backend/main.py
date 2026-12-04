@@ -1170,8 +1170,8 @@ async def api_test_webhook(req: WebhookTestReq):
 
 
 @app.get("/api/update/check")
-async def api_check_update(demo: bool = Query(False)):
-    return await check_for_updates(simulate_demo=demo)
+async def api_check_update():
+    return await check_for_updates()
 
 
 @app.post("/api/update/apply")

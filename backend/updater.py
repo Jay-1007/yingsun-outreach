@@ -71,22 +71,9 @@ async def _fetch_remote_manifest(manifest_url: str) -> Dict[str, Any]:
         return resp.json()
 
 
-async def check_for_updates(simulate_demo: bool = False) -> Dict[str, Any]:
+async def check_for_updates() -> Dict[str, Any]:
     local_info = get_local_version_info()
-    current_ver = local_info.get("version", "1.2.0")
-
-    if simulate_demo:
-        return {
-            "has_update": True,
-            "current_version": current_ver,
-            "latest_version": "1.3.0",
-            "is_demo": True,
-            "changelog": [
-                "演示预览：Mac 端发布新版本后，Windows 端右下角会自动弹出此卡片",
-                "已启用 HTTPS 官方域名锁定与全文件 SHA-256 哈希防篡改强校验",
-            ],
-            "download_zip_url": "",
-        }
+    current_ver = local_info.get("version", "1.2.4")
 
     manifest_url = get_setting("update_manifest_url", "").strip() or DEFAULT_MANIFEST_URL
 
@@ -101,7 +88,6 @@ async def check_for_updates(simulate_demo: bool = False) -> Dict[str, Any]:
             "changelog": remote.get("changelog") or ["性能优化与安全加固"],
             "download_zip_url": remote.get("download_zip_url") or DEFAULT_ZIP_URL,
             "has_sha256_manifest": bool(remote.get("files_sha256")),
-            "is_demo": False,
         }
     except Exception as exc:
         return {

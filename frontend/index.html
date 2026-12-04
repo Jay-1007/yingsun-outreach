@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>盈顺塑料家居 AI 拓客</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=1.2.1" />
+  <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=1.2.1" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/static/icon.png?v=1.2.1" />
+  <link rel="apple-touch-icon" href="/static/icon.png?v=1.2.1" />
   <style>
     :root {
       --bg: #f6f7f9;
@@ -638,8 +642,8 @@
               <div style="font-size:14px; font-weight:700; margin-bottom:12px;">AI 接口与搜索密钥设置</div>
               <div style="display:flex; flex-direction:column; gap:11px;">
                 <div>
-                  <label class="label">Gemini API Key（免费层级直接粘贴 AIza... 密钥）</label>
-                  <input id="setGeminiKey" type="password" class="input" placeholder="AIzaSy..." />
+                  <label class="label">Gemini API Key（本地高强度加密存储，保存后仅显示脱敏掩码）</label>
+                  <input id="setGeminiKey" type="text" autocomplete="off" spellcheck="false" class="input" placeholder="粘贴 AIzaSy...（已配置时显示脱敏掩码，不改无需重填）" />
                 </div>
                 <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
                   <div>
@@ -652,8 +656,8 @@
                   </div>
                 </div>
                 <div>
-                  <label class="label">Serper.dev 谷歌搜索免费 Key（用于 Google 全球与地图搜客）</label>
-                  <input id="setSerperKey" type="password" class="input" placeholder="粘贴 serper.dev 的 API Key" />
+                  <label class="label">Serper.dev 谷歌搜索免费 Key（本地加密存储，保存后仅回显脱敏掩码）</label>
+                  <input id="setSerperKey" type="text" autocomplete="off" spellcheck="false" class="input" placeholder="粘贴 serper.dev 的 API Key（不改无需重填）" />
                 </div>
                 <div style="display:flex; gap:18px; padding-top:4px; font-size:12px;">
                   <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
@@ -1131,7 +1135,11 @@
             </div>
             <div style="display:flex; gap:8px;">
               ${l.status === 'standby_b' ? `<button class="btn btn-secondary" onclick="moveBToQueue(${l.id})">加入自动发信队列</button>` : ''}
-              ${l.body_foreign && l.email ? `<button class="btn btn-primary" onclick="sendLeadNow(${l.id})">立即发送此封</button>` : ''}
+              ${l.body_foreign && l.email ? (
+                ['sent_1', 'sent_2', 'replied'].includes(l.status)
+                  ? `<button class="btn btn-secondary" disabled style="opacity:0.65; cursor:not-allowed;">已发送开发信</button>`
+                  : `<button id="btnSendLeadNow" class="btn btn-primary" onclick="sendLeadNow(${l.id})">立即发送此封</button>`
+              ) : ''}
             </div>
           </div>
         </div>
@@ -1167,20 +1175,35 @@
       `;
     }
 
-    async function saveLeadEdits(leadId) {
+    async function saveLeadEdits(leadId, silentReload = false) {
+      const emailVal = document.getElementById('editLeadEmail').value.trim();
+      const subjVal = document.getElementById('editLeadSubj').value.trim();
+      const bodyVal = document.getElementById('editLeadBody').value;
+      if (!emailVal || !emailVal.includes('@')) {
+        showToast('保存失败：请填写有效的收件邮箱地址', true);
+        return false;
+      }
+      if (!subjVal || !bodyVal.trim()) {
+        showToast('保存失败：邮件标题与外语正文不能为空', true);
+        return false;
+      }
       try {
         await apiJson(`/api/leads/${leadId}`, {
           method: 'PUT',
           body: JSON.stringify({
-            email: document.getElementById('editLeadEmail').value.trim(),
-            subject: document.getElementById('editLeadSubj').value.trim(),
-            body_foreign: document.getElementById('editLeadBody').value
+            email: emailVal,
+            subject: subjVal,
+            body_foreign: bodyVal
           })
         });
-        showToast('开发信修改已保存');
-        loadLeadsList();
+        if (!silentReload) {
+          showToast('开发信修改已保存');
+          loadLeadsList();
+        }
+        return true;
       } catch (e) {
-        showToast(e.message, true);
+        showToast('保存草稿失败，已中止操作：' + e.message, true);
+        return false;
       }
     }
 
@@ -1191,15 +1214,29 @@
     }
 
     async function sendLeadNow(leadId) {
-      await saveLeadEdits(leadId);
-      showToast('正在连接邮箱发送...');
+      if (window._sendingLeadBusy) return;
+      window._sendingLeadBusy = true;
+      const btn = document.getElementById('btnSendLeadNow');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '发送中...';
+      }
       try {
+        const savedOk = await saveLeadEdits(leadId, true);
+        if (!savedOk) return;
+        showToast('正在连接邮箱发送...');
         const res = await apiJson(`/api/leads/${leadId}/send_now`, { method: 'POST' });
         showToast('发送成功！使用账号：' + res.via);
         loadLeadsList();
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
+      } finally {
+        window._sendingLeadBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '立即发送此封';
+        }
       }
     }
 
@@ -1492,7 +1529,8 @@
       };
       try {
         await apiJson('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
-        showToast('全部系统设置已保存生效！');
+        showToast('全部系统设置已加密保存生效！');
+        loadSettingsForm();
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
@@ -1535,7 +1573,7 @@
         document.getElementById('updatePopup').style.display = 'none';
         return showToast('演示完成！绑定真实 GitHub 更新源后点击即可自动拉取升级');
       }
-      showToast('正在下载并覆盖升级新版组件，本地客户数据安全保留...');
+      showToast('正在下载并校验 SHA-256 哈希签名，本地客户数据安全保留...');
       try {
         const res = await apiJson('/api/update/apply', {
           method: 'POST',
@@ -1543,7 +1581,17 @@
         });
         document.getElementById('updatePopup').style.display = 'none';
         showToast(res.message);
-        setTimeout(() => location.reload(), 1200);
+        // 等待后台新进程在 0.8s~4s 内热重启完成后无缝重载界面与图标
+        setTimeout(async () => {
+          for (let i = 0; i < 16; i++) {
+            try {
+              const r = await fetch('/api/overview', { cache: 'no-store' });
+              if (r.ok) break;
+            } catch (_) {}
+            await new Promise(resolve => setTimeout(resolve, 400));
+          }
+          location.reload();
+        }, 900);
       } catch (e) {
         showToast(e.message, true);
       }

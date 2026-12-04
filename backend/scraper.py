@@ -1,4 +1,5 @@
 import re
+import smtplib
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
@@ -128,34 +129,75 @@ def check_chinese_competitor_signals(text: str, custom_excludes: str = "") -> Op
     return None
 
 
+_email_probe_cache: Dict[str, bool] = {}
+
+
+def _smtp_rcpt_probe(mx_host: str, target_email: str) -> Optional[bool]:
+    """
+    尝试 3 秒超时的轻量 SMTP RCPT TO 探活：
+    - 若目标服务器明确返回 550~559 硬拒绝（查无此人），返回 False 精准剔除；
+    - 若返回 250/251 接受，返回 True；
+    - 若本地宽带/代理封禁 25 端口导致连接超时或 4xx 临时响应，返回 None（交由 MX 结果兜底，绝不误杀）。
+    """
+    try:
+        with smtplib.SMTP(host=mx_host, port=25, timeout=3.0) as smtp:
+            smtp.ehlo_or_helo_if_needed()
+            code_m, _ = smtp.mail("verify@check-mx-probe.org")
+            if code_m >= 500:
+                return None
+            code_r, _ = smtp.rcpt(target_email)
+            if 550 <= code_r <= 559:
+                return False
+            if 200 <= code_r < 300:
+                return True
+    except Exception:
+        return None
+    return None
+
+
 def verify_email_mx(email: str) -> bool:
-    """利用 DNS MX/A 记录免费校验邮箱后缀服务器是否真实存活"""
-    if "@" not in email:
+    """双层邮箱核验：DNS MX/A 域名存活校验 + 3秒 SMTP RCPT TO 硬退信(550查无此人)精准过滤"""
+    em = (email or "").strip().lower()
+    if "@" not in em:
         return False
-    domain = email.split("@", 1)[1].strip().lower()
+    if em in _email_probe_cache:
+        return _email_probe_cache[em]
+
+    domain = em.split("@", 1)[1].strip().lower()
     if not domain or "." not in domain:
         return False
-    if domain in _mx_cache:
-        return _mx_cache[domain]
 
     resolver = dns.resolver.Resolver()
     resolver.lifetime = 4.0
     resolver.timeout = 2.5
-    valid = False
+    mx_hosts: List[str] = []
+
     try:
         answers = resolver.resolve(domain, "MX")
-        if len(answers) > 0:
-            valid = True
+        sorted_mx = sorted(answers, key=lambda r: getattr(r, "preference", 10))
+        mx_hosts = [str(r.exchange).rstrip(".") for r in sorted_mx if getattr(r, "exchange", None)]
     except Exception:
-        try:
-            answers_a = resolver.resolve(domain, "A")
-            if len(answers_a) > 0:
-                valid = True
-        except Exception:
-            valid = False
+        mx_hosts = []
 
-    _mx_cache[domain] = valid
-    return valid
+    if not mx_hosts:
+        if domain in _mx_cache:
+            valid = _mx_cache[domain]
+        else:
+            try:
+                answers_a = resolver.resolve(domain, "A")
+                valid = len(answers_a) > 0
+            except Exception:
+                valid = False
+            _mx_cache[domain] = valid
+        _email_probe_cache[em] = valid
+        return valid
+
+    _mx_cache[domain] = True
+    # 尝试对首台 MX 服务器做快速 RCPT 查无此人探测（若 25 端口被宽带封锁则返回 None 不误杀）
+    probe_res = _smtp_rcpt_probe(mx_hosts[0], em)
+    final_ok = False if probe_res is False else True
+    _email_probe_cache[em] = final_ok
+    return final_ok
 
 
 def classify_email_role(email: str, site_domain: str = "") -> Tuple[str, int]:

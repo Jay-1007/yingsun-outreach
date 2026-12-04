@@ -17,13 +17,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from .config import COUNTRY_PROFILES
+from .crypto_store import decrypt_secret
 from .database import add_log, get_conn, get_setting, now_str, row_to_dict, rows_to_list, today_str
 from .scraper import extract_root_domain
 
 
 def clean_app_password(pwd: str) -> str:
-    """自动去除用户粘贴 Google 16位应用专用密码时中间自带的空格"""
-    return (pwd or "").replace(" ", "").strip()
+    """自动解密（若已加密）并去除用户粘贴 Google 16位应用专用密码时中间自带的空格"""
+    plain = decrypt_secret(pwd) if (pwd or "").startswith("enc:v1:") else (pwd or "")
+    return plain.replace(" ", "").strip()
 
 
 def is_customer_daytime(country_cn: str) -> bool:

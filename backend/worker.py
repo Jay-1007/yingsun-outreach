@@ -767,6 +767,28 @@ class AutopilotWorker:
                         if exists:
                             continue
 
+                    # 自动识别系统退信通知 (Mailer-Daemon / Postmaster) 并剔除无效死信客户！
+                    if any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@")) or "delivery status notification" in (item.get("subject") or "").lower():
+                        import re as _re
+                        bounced_addrs = set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}", item.get("body") or ""))
+                        for b_addr in bounced_addrs:
+                            b_low = b_addr.lower()
+                            if b_low == acc["email"].lower():
+                                continue
+                            b_lead = conn.execute("SELECT id, company_name FROM leads WHERE lower(email) = ? LIMIT 1", (b_low,)).fetchone()
+                            if b_lead:
+                                conn.execute(
+                                    "UPDATE leads SET status = 'filtered', grade = 'C', next_action_at = '', grade_reason = '发信后收到系统退信(邮箱地址不存在)，已自动剔除停发' WHERE id = ?",
+                                    (b_lead["id"],),
+                                )
+                                if msg_id_hdr:
+                                    conn.execute(
+                                        "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, 'bounce', 'bounce', ?, ?)",
+                                        (b_lead["id"], acc["id"], from_em, acc["email"], item.get("subject", ""), msg_id_hdr, now_str()),
+                                    )
+                                add_log("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn")
+                        continue
+
                     # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
                     lead_row = conn.execute(
                         "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)

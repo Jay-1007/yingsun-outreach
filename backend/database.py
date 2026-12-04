@@ -6,8 +6,10 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .config import DB_PATH
+from .crypto_store import decrypt_secret, encrypt_secret, is_masked_placeholder, mask_secret
 
 _db_lock = threading.RLock()
+SECRET_SETTING_KEYS = {"gemini_api_key", "serper_api_key"}
 
 
 def now_str() -> str:
@@ -221,6 +223,20 @@ def init_db() -> None:
                 (k, v),
             )
 
+        # 自动将历史存量明文密钥与邮箱密码原地升级为本机加密密文落盘
+        for sk in SECRET_SETTING_KEYS:
+            r = conn.execute("SELECT value FROM settings WHERE key = ?", (sk,)).fetchone()
+            if r and r["value"] and not r["value"].startswith("enc:v1:"):
+                conn.execute("UPDATE settings SET value = ? WHERE key = ?", (encrypt_secret(r["value"]), sk))
+
+        acc_rows = conn.execute("SELECT id, app_password FROM mail_accounts").fetchall()
+        for ar in acc_rows:
+            if ar["app_password"] and not ar["app_password"].startswith("enc:v1:"):
+                conn.execute(
+                    "UPDATE mail_accounts SET app_password = ? WHERE id = ?",
+                    (encrypt_secret(ar["app_password"]), ar["id"]),
+                )
+
         # Windows 专版：仅预置【塑料家居 (Yingsun Plastics)】唯一主营专线！
         cnt = conn.execute("SELECT COUNT(*) AS c FROM products").fetchone()["c"]
         if cnt == 0:
@@ -263,21 +279,41 @@ def init_db() -> None:
 def get_setting(key: str, default: str = "") -> str:
     with get_conn() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        return row["value"] if row else default
+        if not row:
+            return default
+        val = row["value"]
+        if key in SECRET_SETTING_KEYS:
+            return decrypt_secret(val)
+        return val
 
 
-def get_all_settings() -> Dict[str, str]:
+def get_all_settings(masked_for_ui: bool = False) -> Dict[str, str]:
     with get_conn() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
-        return {r["key"]: r["value"] for r in rows}
+        out: Dict[str, str] = {}
+        for r in rows:
+            k, v = r["key"], r["value"]
+            if k in SECRET_SETTING_KEYS:
+                plain = decrypt_secret(v)
+                out[k] = mask_secret(plain) if masked_for_ui else plain
+            else:
+                out[k] = v
+        return out
 
 
 def update_settings(data: Dict[str, Any]) -> None:
     with get_conn() as conn:
         for k, v in data.items():
+            key_s = str(k)
+            val_s = "" if v is None else str(v).strip()
+            if key_s in SECRET_SETTING_KEYS:
+                if is_masked_placeholder(val_s):
+                    # 前端回传的是未改动的星号掩码，保留原密文不覆盖
+                    continue
+                val_s = encrypt_secret(val_s) if val_s else ""
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (str(k), "" if v is None else str(v)),
+                (key_s, val_s),
             )
 
 

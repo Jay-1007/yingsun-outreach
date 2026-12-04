@@ -1,11 +1,29 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "platform": "windows-x64",
-  "build_date": "2026-12-03",
+  "build_date": "2026-12-04",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "Windows x64 独立专享版 v1.2.0：仅保留【盈顺塑料家居 (Yingsun Plastics)】专线，密钥与数据库完全独立",
-    "已内置绑定 GitHub 远程自动更新通道 (Jay-1007/yingsun-outreach)，支持右下角弹窗一键无缝升级"
-  ]
+    "修复任务栏与标题栏高清专属图标",
+    "API密钥与邮箱授权码本地加密及脱敏显示",
+    "发信防重复互斥锁与草稿保存强校验",
+    "新增SMTP探活、自动退信拦截与更新包SHA-256防篡改校验"
+  ],
+  "files_sha256": {
+    "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
+    "backend/ai_engine.py": "3d3e017ad0fd6bb390282613a839ef99065f45bd049e085644b9784b10b7844c",
+    "backend/config.py": "7a0bc3bec2f0fcafe32336ffe3ddaf23c6312f2dad9243bfdd48be749d286650",
+    "backend/crypto_store.py": "de6b6a9db98e7dc466e7e49640d2044c9fd303445b0635e3ddb3a59f498acb0d",
+    "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
+    "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
+    "backend/mailer.py": "3f24cfad4179fc49f3a7cc65eac399b04e93623a633e4b7cba1f16a37de4f3f2",
+    "backend/main.py": "7e7a65cf469490e35d2b550cb272c0baa083c1c11943759bac0899839f6c9848",
+    "backend/scraper.py": "a12447a68332373e87c03c0c475cb7d74ee668287969cbf2cb3a7026b68e1d80",
+    "backend/updater.py": "a1c4cd693aaf9a7f32258499e08878368150a2e6358ecd5b53dff89210b0ec81",
+    "backend/worker.py": "bdb449895ecc22d469bffc118a8fc239f636216061b5e5bef1177d3b00596159",
+    "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
+    "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
+    "frontend/index.html": "9226e6438979d93c1b48faa866d727974a57e8ad152487df5ed4daa01a0f777e"
+  }
 }

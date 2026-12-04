@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import mimetypes
@@ -8,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import openpyxl
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
@@ -19,6 +20,7 @@ from .ai_engine import (
     translate_chinese_to_customer_lang,
 )
 from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
+from .crypto_store import encrypt_secret
 from .customs import parse_customs_file
 from .database import (
     add_log,
@@ -58,6 +60,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="外贸AI拓客桌面端", lifespan=lifespan)
 
 FRONTEND_DIR = APP_ROOT / "frontend"
+
+_lead_send_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _get_lead_lock(lead_id: int) -> asyncio.Lock:
+    lock = _lead_send_locks.get(lead_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _lead_send_locks[lead_id] = lock
+    return lock
 
 
 class TaskStartReq(BaseModel):
@@ -583,57 +595,60 @@ async def api_update_lead(lead_id: int, req: LeadUpdateReq):
 
 @app.post("/api/leads/{lead_id}/send_now")
 async def api_send_lead_immediately(lead_id: int):
-    with get_conn() as conn:
-        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
-        if not lead:
-            raise HTTPException(404, "客户不存在")
-        if not lead.get("email") or not lead.get("body_foreign"):
-            raise HTTPException(400, "该客户尚无有效邮箱或开发信正文")
-        pid = int(lead.get("product_id") or 0)
-        acc = row_to_dict(
+    async with _get_lead_lock(lead_id):
+        with get_conn() as conn:
+            lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+            if not lead:
+                raise HTTPException(404, "客户不存在")
+            if lead.get("status") in ("sent_1", "sent_2", "replied"):
+                raise HTTPException(400, "该客户开发信已在已发送状态，请勿重复提交")
+            if not lead.get("email") or not lead.get("body_foreign"):
+                raise HTTPException(400, "该客户尚无有效邮箱或开发信正文")
+            pid = int(lead.get("product_id") or 0)
+            acc = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM mail_accounts WHERE enabled = 1 AND product_id IN (0, ?) ORDER BY CASE WHEN product_id = ? THEN 0 ELSE 1 END, sent_today ASC LIMIT 1",
+                    (pid, pid),
+                ).fetchone()
+            )
+        if not acc:
+            raise HTTPException(400, "当前业务线尚未绑定可用的发信邮箱，请先在【系统设置】中添加 Gmail")
+
+        prod = get_active_product()
+        next_follow = (datetime.now() + timedelta(days=int(prod.get("followup_days") or 5))).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            msg_id = await send_email_via_account(
+                acc,
+                to_email=lead["email"],
+                subject=lead["subject"],
+                body_text=lead["body_foreign"],
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"发送失败: {exc}")
+
+        rendered_sent = render_account_placeholders(lead["body_foreign"], acc)
+        with get_conn() as conn:
             conn.execute(
-                "SELECT * FROM mail_accounts WHERE enabled = 1 AND product_id IN (0, ?) ORDER BY CASE WHEN product_id = ? THEN 0 ELSE 1 END, sent_today ASC LIMIT 1",
-                (pid, pid),
-            ).fetchone()
-        )
-    if not acc:
-        raise HTTPException(400, "当前业务线尚未绑定可用的发信邮箱，请先在【系统设置】中添加 Gmail")
-
-    prod = get_active_product()
-    next_follow = (datetime.now() + timedelta(days=int(prod.get("followup_days") or 5))).strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        msg_id = await send_email_via_account(
-            acc,
-            to_email=lead["email"],
-            subject=lead["subject"],
-            body_text=lead["body_foreign"],
-        )
-    except Exception as exc:
-        raise HTTPException(500, f"发送失败: {exc}")
-
-    rendered_sent = render_account_placeholders(lead["body_foreign"], acc)
-    with get_conn() as conn:
-        conn.execute(
-            """
-            UPDATE leads SET
-                status = 'sent_1', assigned_account_id = ?, first_message_id = ?,
-                last_sent_at = ?, next_action_at = ?
-            WHERE id = ?
-            """,
-            (acc["id"], msg_id, now_str(), next_follow, lead_id),
-        )
-        conn.execute(
-            """
-            INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
-            VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                lead_id, acc["id"], acc["email"], lead["email"],
-                lead["subject"], rendered_sent, lead.get("body_cn", ""), msg_id, now_str(),
-            ),
-        )
-    add_log("手动发信", f"已通过 {acc['email']} ({acc.get('sender_person_name', 'Jay')}) 向 {lead['company_name']} 发送开发信", "success")
-    return {"ok": True, "via": acc["email"]}
+                """
+                UPDATE leads SET
+                    status = 'sent_1', assigned_account_id = ?, first_message_id = ?,
+                    last_sent_at = ?, next_action_at = ?
+                WHERE id = ?
+                """,
+                (acc["id"], msg_id, now_str(), next_follow, lead_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
+                VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id, acc["id"], acc["email"], lead["email"],
+                    lead["subject"], rendered_sent, lead.get("body_cn", ""), msg_id, now_str(),
+                ),
+            )
+        add_log("手动发信", f"已通过 {acc['email']} ({acc.get('sender_person_name', 'Jay')}) 向 {lead['company_name']} 发送开发信", "success")
+        return {"ok": True, "via": acc["email"]}
 
 
 @app.get("/api/leads/export")
@@ -790,71 +805,72 @@ async def api_send_manual_reply(
     use_default_catalog: str = Form("0"),
     attachment: Optional[UploadFile] = File(None),
 ):
-    with get_conn() as conn:
-        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
-        if not lead:
-            raise HTTPException(404, "客户不存在")
-        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or {}
-        acc_id = int(lead.get("assigned_account_id") or 0)
-        if acc_id > 0:
-            acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone())
-        else:
-            acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 LIMIT 1").fetchone())
+    async with _get_lead_lock(lead_id):
+        with get_conn() as conn:
+            lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+            if not lead:
+                raise HTTPException(404, "客户不存在")
+            prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or {}
+            acc_id = int(lead.get("assigned_account_id") or 0)
+            if acc_id > 0:
+                acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone())
+            else:
+                acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 LIMIT 1").fetchone())
 
-        last_in = conn.execute(
-            "SELECT message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
-            (lead_id,),
-        ).fetchone()
+            last_in = conn.execute(
+                "SELECT message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+                (lead_id,),
+            ).fetchone()
 
-    if not acc:
-        raise HTTPException(400, "未找到可用的发信邮箱账号")
+        if not acc:
+            raise HTTPException(400, "未找到可用的发信邮箱账号")
 
-    att_paths: List[Path] = []
-    att_names: List[str] = []
-    if attachment and attachment.filename:
-        safe_name = Path(attachment.filename).name
-        target_p = ATTACHMENTS_DIR / f"{lead_id}_{safe_name}"
-        target_p.write_bytes(await attachment.read())
-        att_paths.append(target_p)
-        att_names.append(safe_name)
-    elif use_default_catalog == "1" and prod.get("catalog_pdf_path"):
-        cat_p = Path(prod["catalog_pdf_path"])
-        if cat_p.exists():
-            att_paths.append(cat_p)
-            att_names.append(prod.get("catalog_pdf_name") or cat_p.name)
+        att_paths: List[Path] = []
+        att_names: List[str] = []
+        if attachment and attachment.filename:
+            safe_name = Path(attachment.filename).name
+            target_p = ATTACHMENTS_DIR / f"{lead_id}_{safe_name}"
+            target_p.write_bytes(await attachment.read())
+            att_paths.append(target_p)
+            att_names.append(safe_name)
+        elif use_default_catalog == "1" and prod.get("catalog_pdf_path"):
+            cat_p = Path(prod["catalog_pdf_path"])
+            if cat_p.exists():
+                att_paths.append(cat_p)
+                att_names.append(prod.get("catalog_pdf_name") or cat_p.name)
 
-    reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
-    subj = subject.strip()
-    if not subj.lower().startswith("re:"):
-        subj = f"Re: {subj}"
+        reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
+        subj = subject.strip()
+        if not subj.lower().startswith("re:"):
+            subj = f"Re: {subj}"
 
-    try:
-        msg_id = await send_email_via_account(
-            acc,
-            to_email=to_email.strip(),
-            subject=subj,
-            body_text=body_text,
-            in_reply_to=reply_hdr,
-            attachment_paths=att_paths,
-        )
-    except Exception as exc:
-        raise HTTPException(500, f"回复邮件发送失败: {exc}")
+        try:
+            msg_id = await send_email_via_account(
+                acc,
+                to_email=to_email.strip(),
+                subject=subj,
+                body_text=body_text,
+                in_reply_to=reply_hdr,
+                attachment_paths=att_paths,
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"回复邮件发送失败: {exc}")
 
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO messages (
-                lead_id, account_id, direction, sender, recipient,
-                subject, body_original, attachments_json, message_id_header, created_at
-            ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                lead_id, acc["id"], acc["email"], to_email.strip(),
-                subj, render_account_placeholders(body_text, acc), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
-            ),
-        )
-    add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")
-    return {"ok": True, "via": acc["email"]}
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (
+                    lead_id, account_id, direction, sender, recipient,
+                    subject, body_original, attachments_json, message_id_header, created_at
+                ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id, acc["id"], acc["email"], to_email.strip(),
+                    subj, render_account_placeholders(body_text, acc), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
+                ),
+            )
+        add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")
+        return {"ok": True, "via": acc["email"]}
 
 
 # ==================== 7. 多邮箱池、系统设置与在线更新 ====================
@@ -887,6 +903,7 @@ async def api_add_account(req: MailAccountReq):
 
     person = req.sender_person_name.strip() or "Jay"
     disp = req.display_name.strip() or person
+    enc_pwd = encrypt_secret(pwd)
 
     with get_conn() as conn:
         try:
@@ -899,7 +916,7 @@ async def api_add_account(req: MailAccountReq):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    em, pwd, disp, person, req.sender_title.strip() or "Export Manager",
+                    em, enc_pwd, disp, person, req.sender_title.strip() or "Export Manager",
                     req.product_id, req.smtp_host.strip(), req.smtp_port,
                     req.imap_host.strip(), req.imap_port,
                     req.daily_limit, req.min_interval_min, req.max_interval_min,
@@ -910,7 +927,7 @@ async def api_add_account(req: MailAccountReq):
         except Exception as exc:
             raise HTTPException(400, f"添加邮箱失败（可能已存在该账号）: {exc}")
 
-    add_log("邮箱池", f"新增发信邮箱 {em}（落款人名: {person}，每日上限 {req.daily_limit} 封）", "info")
+    add_log("邮箱池", f"新增发信邮箱 {em}（落款人名: {person}，授权码已本地加密存储，每日上限 {req.daily_limit} 封）", "info")
     return {"ok": True, "id": acc_id}
 
 
@@ -948,7 +965,7 @@ async def api_test_account(acc_id: int):
 
 @app.get("/api/settings")
 async def api_get_settings():
-    s = get_all_settings()
+    s = get_all_settings(masked_for_ui=True)
     return {"settings": s, "version_info": get_local_version_info()}
 
 
@@ -992,6 +1009,20 @@ async def api_apply_update(req: UpdateApplyReq):
     import asyncio, os
     asyncio.get_running_loop().call_later(0.6, lambda: os._exit(0))
     return {"ok": True, "message": msg}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def serve_favicon():
+    ico_file = FRONTEND_DIR / "favicon.ico"
+    if not ico_file.exists():
+        ico_file = APP_ROOT / "app.ico"
+    if ico_file.exists():
+        return FileResponse(
+            str(ico_file),
+            media_type="image/x-icon",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    raise HTTPException(404)
 
 
 @app.get("/", response_class=HTMLResponse)

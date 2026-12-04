@@ -1,16 +1,15 @@
 {
-  "version": "1.2.6",
+  "version": "1.2.7",
   "platform": "windows-x64",
   "build_date": "2026-12-04",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "适配 Serper 免费版账号规则（自动拆分单页 10 条及高级语法降级重试，修复 400 Bad Request）",
-    "重启后自动续跑暂停中的搜客任务"
+    "锁定主力使用 Gemini 4 Hydrogen 模型，临时限速/超时原地重试绝不乱切旧模型，移除已下线的 2.5-flash 404 报错"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "3d3e017ad0fd6bb390282613a839ef99065f45bd049e085644b9784b10b7844c",
+    "backend/ai_engine.py": "b1994caad1895970c4d35573e32d04c8424d47292350c5a07daf63f2c6d4f977",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",

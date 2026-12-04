@@ -48,65 +48,87 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
         min_interval = 13.0
 
     today = time.strftime("%Y-%m-%d")
+    # 只用主模型；仅当主模型「今日免费额度用完」时才切到备用模型（已移除会 404 的旧模型）
     candidate_chain = []
-    for m in [primary, fallback, "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
-        if m and m not in candidate_chain:
-            if _quota_exhausted_models.get(m) == today:
-                continue
+    for m in [primary, fallback]:
+        if m and m not in candidate_chain and _quota_exhausted_models.get(m) != today:
             candidate_chain.append(m)
     if not candidate_chain:
-        candidate_chain = [primary, fallback]
+        raise RuntimeError(f"{primary} 与 {fallback} 今日免费额度均已用完，明天自动恢复")
+
+    payload = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+        },
+    }
 
     async with _rate_lock:
-        elapsed = time.monotonic() - _last_call_ts
-        if elapsed < min_interval:
-            await asyncio.sleep(min_interval - elapsed)
-
-        last_err = ""
+        errors: List[str] = []
         for model_name in candidate_chain:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-            payload = {
-                "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {
-                    "temperature": temperature,
-                    "responseMimeType": "application/json",
-                },
-            }
-            try:
-                async with httpx.AsyncClient(timeout=75.0) as client:
-                    resp = await client.post(url, json=payload)
-                _last_call_ts = time.monotonic()
+            switch_model = False
+            # 临时错误（每分钟限速 / 服务繁忙 / 网络超时）在同一个模型上退避重试 3 次，绝不因此换模型
+            for attempt in range(3):
+                elapsed = time.monotonic() - _last_call_ts
+                if elapsed < min_interval:
+                    await asyncio.sleep(min_interval - elapsed)
+                try:
+                    async with httpx.AsyncClient(timeout=90.0) as client:
+                        resp = await client.post(url, json=payload)
+                    _last_call_ts = time.monotonic()
+                except Exception as exc:
+                    _last_call_ts = time.monotonic()
+                    errors.append(f"{model_name} 网络超时/中断: {type(exc).__name__}")
+                    await asyncio.sleep(8.0 * (attempt + 1))
+                    continue
 
                 if resp.status_code == 200:
                     data = resp.json()
                     candidates = data.get("candidates") or []
-                    if not candidates:
-                        raise ValueError("模型未返回候选内容")
-                    out_parts = candidates[0].get("content", {}).get("parts", [])
+                    out_parts = (candidates[0].get("content", {}).get("parts", []) if candidates else [])
                     text_out = "".join(p.get("text", "") for p in out_parts)
-                    return _extract_json(text_out)
-
-                if resp.status_code == 429:
-                    err_body = resp.text[:300]
-                    last_err = f"{model_name} 触发速率/配额限制 (429)"
-                    if "PerDay" in err_body or "daily" in err_body.lower():
-                        _quota_exhausted_models[model_name] = today
-                        add_log("AI引擎", f"{model_name} 今日免费次数已满，自动切换备用免费模型继续运行", "warn")
+                    if not text_out.strip():
+                        errors.append(f"{model_name} 返回空内容")
                         continue
-                    await asyncio.sleep(14.0)
-                    _last_call_ts = time.monotonic()
+                    try:
+                        return _extract_json(text_out)
+                    except Exception as exc:
+                        errors.append(f"{model_name} 返回格式异常: {exc}")
+                        continue
+
+                body = resp.text[:400]
+                if resp.status_code == 429:
+                    if "PerDay" in body or "per day" in body.lower() or "daily" in body.lower():
+                        _quota_exhausted_models[model_name] = today
+                        errors.append(f"{model_name} 今日免费额度已用完")
+                        if model_name == primary and len(candidate_chain) > 1:
+                            add_log("AI引擎", f"{model_name} 今日免费额度已用完，今天剩余任务改用备用模型 {fallback}，明天自动切回", "warn")
+                        switch_model = True
+                        break
+                    errors.append(f"{model_name} 每分钟限速 (429)，等待后重试")
+                    await asyncio.sleep(20.0 * (attempt + 1))
+                    continue
+
+                if resp.status_code in (500, 502, 503, 504):
+                    errors.append(f"{model_name} 谷歌服务繁忙 ({resp.status_code})")
+                    await asyncio.sleep(10.0 * (attempt + 1))
                     continue
 
                 if resp.status_code == 404:
-                    last_err = f"模型 {model_name} 不可用 (404)"
-                    continue
+                    errors.append(f"{model_name} 模型名不存在 (404)，请在系统设置检查模型名")
+                    switch_model = True
+                    break
 
-                last_err = f"HTTP {resp.status_code}: {resp.text[:220]}"
-            except Exception as exc:
-                last_err = str(exc)
-                continue
+                # 400/401/403 等：密钥或请求问题，重试无意义
+                raise RuntimeError(f"{model_name} 调用失败 HTTP {resp.status_code}: {body[:200]}")
 
-        raise RuntimeError(f"Gemini 调用失败: {last_err}")
+            if not switch_model:
+                # 主模型是临时故障重试 3 次仍失败：不切模型，本条稍后由后台自动重试
+                break
+
+        raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")
 
 
 async def call_gemini_json(prompt: str, temperature: float = 0.35) -> Dict[str, Any]:

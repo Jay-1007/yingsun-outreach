@@ -90,6 +90,8 @@ class AutopilotWorker:
             self._caffeinate_proc = None
 
     def start(self) -> None:
+        with get_conn() as conn:
+            conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())
@@ -247,10 +249,16 @@ class AutopilotWorker:
                 num=20,
             )
         except Exception as exc:
-            add_log("拓客搜索", f"Serper 搜索异常 ({q_obj['query']}): {exc}", "warn")
+            err_s = str(exc)
+            add_log("拓客搜索", f"Serper 搜索提示 ({q_obj['query']}): {err_s}", "warn")
+            if "401" in err_s or "403" in err_s or "Unauthorized" in err_s:
+                with get_conn() as conn:
+                    conn.execute("UPDATE search_tasks SET status = 'paused' WHERE id = ?", (task["id"],))
+                return False
+            # 单条词异常不阻塞整体任务，自动推进至下一组母语搜索词
             with get_conn() as conn:
-                conn.execute("UPDATE search_tasks SET status = 'paused' WHERE id = ?", (task["id"],))
-            return False
+                conn.execute("UPDATE search_tasks SET completed_queries = ? WHERE id = ?", (idx + 1, task["id"]))
+            return True
 
         added = 0
         # 每次搜回一批候选网站（允许比剩余缺口多抓一倍余量以抵消无邮箱损耗）

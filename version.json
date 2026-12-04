@@ -1,25 +1,25 @@
 {
-  "version": "1.2.5",
+  "version": "1.2.6",
   "platform": "windows-x64",
   "build_date": "2026-12-04",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "彻底修复 Windows 11 Edge 窗口进程移交导致后台被误杀报 Failed to fetch 的问题",
-    "新增免节流双向心跳保活"
+    "适配 Serper 免费版账号规则（自动拆分单页 10 条及高级语法降级重试，修复 400 Bad Request）",
+    "重启后自动续跑暂停中的搜客任务"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
     "backend/ai_engine.py": "3d3e017ad0fd6bb390282613a839ef99065f45bd049e085644b9784b10b7844c",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
-    "backend/crypto_store.py": "de6b6a9db98e7dc466e7e49640d2044c9fd303445b0635e3ddb3a59f498acb0d",
+    "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
     "backend/mailer.py": "12daa065e5583d22dbb837029fc6c6b0bf7c97f0dc38fcefba46f015034176c9",
     "backend/main.py": "eaba3779ea976c4fe56bcda9aae6a8e3a3ee7e5032bef27468cd7c7606a37d50",
-    "backend/scraper.py": "a12447a68332373e87c03c0c475cb7d74ee668287969cbf2cb3a7026b68e1d80",
+    "backend/scraper.py": "fd8ca9180df8277f354c4056d536d91169e23bd53b364451f4fe49df2865916f",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "bdb449895ecc22d469bffc118a8fc239f636216061b5e5bef1177d3b00596159",
+    "backend/worker.py": "3fb4facf5c8c911f181ccfdbe21f59ec7591f86be329a3569548b2c362ce3e39",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "c4ac0863886d6a76edde0ecb8369dbcb71b00f1754f820913239c37c40a19512"

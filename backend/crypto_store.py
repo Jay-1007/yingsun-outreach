@@ -9,6 +9,7 @@ from .config import DATA_DIR
 
 _KEY_FILE: Path = DATA_DIR / ".master.key"
 _PREFIX = "enc:v1:"
+SECRET_SETTING_KEYS = ("gemini_api_key", "serper_api_key")
 
 
 def _get_master_key() -> bytes:

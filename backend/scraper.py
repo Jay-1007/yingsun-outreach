@@ -419,20 +419,38 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
     }
 
 
+def _sanitize_query_for_serper_free_tier(q: str) -> str:
+    """
+    兼容 Serper.dev 免费 2500 次账号的语法限制：
+    当查询因引号、减号排除词(-alibaba)、OR 或 @ 触发 400 'Query pattern not allowed for free accounts' 时，
+    自动清洗为纯净自然语言关键词重试（平台站由本地 is_blocked_platform 二次精准过滤）。
+    """
+    cleaned = re.sub(r"\s-\S+", " ", q or "")
+    cleaned = re.sub(r"\b(?:OR|AND|SITE)\b", " ", cleaned)
+    cleaned = re.sub(r'["\'()@:]', " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
 async def serper_google_search(
-    query: str, api_key: str, mode: str = "google_web", gl: str = "de", hl: str = "de", num: int = 15
+    query: str, api_key: str, mode: str = "google_web", gl: str = "de", hl: str = "de", num: int = 10
 ) -> List[Dict[str, Any]]:
-    """调用 Serper.dev 接口执行 Google 全球网页搜索或 Google Maps 实体商家搜索"""
+    """调用 Serper.dev 接口执行 Google 全球网页搜索或 Google Maps 实体商家搜索（自动兼容免费账号限制）"""
     if not api_key:
         raise ValueError("尚未配置 Serper 谷歌搜索 API Key")
 
     headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
     results: List[Dict[str, Any]] = []
+    # Serper 免费账号强制要求单页 num <= 10，若传 15/20 会直接返回 400 Bad Request
+    safe_num = 10
 
     async with httpx.AsyncClient(timeout=18.0) as client:
         if mode == "google_maps":
-            payload = {"q": query, "gl": gl, "hl": hl}
+            clean_map_q = _sanitize_query_for_serper_free_tier(query) or query
+            payload = {"q": clean_map_q, "gl": gl, "hl": hl}
             resp = await client.post("https://google.serper.dev/places", headers=headers, json=payload)
+            if resp.status_code == 400:
+                resp = await client.post("https://google.serper.dev/places", headers=headers, json={"q": clean_map_q, "gl": gl})
             resp.raise_for_status()
             data = resp.json()
             for item in data.get("places", []):
@@ -450,26 +468,46 @@ async def serper_google_search(
                     }
                 )
         else:
-            payload = {"q": query, "gl": gl, "hl": hl, "num": num}
-            resp = await client.post("https://google.serper.dev/search", headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            for item in data.get("organic", []):
-                link = item.get("link") or ""
-                if not link or is_blocked_platform(link):
-                    continue
-                dom = extract_root_domain(link)
-                title = (item.get("title") or dom).split(" - ")[0].split(" | ")[0].strip()
-                results.append(
-                    {
-                        "company_name": title[:100] or dom,
-                        "website": link,
-                        "domain": dom,
-                        "snippet": (item.get("snippet") or "").strip(),
-                        "phone": "",
-                        "source": "google_web",
-                    }
-                )
+            pages_to_fetch = 2 if num > 10 else 1
+            active_q = query.strip()
+
+            for page_no in range(1, pages_to_fetch + 1):
+                payload: Dict[str, Any] = {"q": active_q, "gl": gl, "hl": hl, "num": safe_num}
+                if page_no > 1:
+                    payload["page"] = page_no
+
+                resp = await client.post("https://google.serper.dev/search", headers=headers, json=payload)
+                if resp.status_code == 400:
+                    # 免费账号拒绝了复杂语法（引号/排除符/翻页等），立即清洗为纯自然搜索词自动无感重试
+                    fallback_q = _sanitize_query_for_serper_free_tier(active_q)
+                    if not fallback_q:
+                        break
+                    active_q = fallback_q
+                    retry_payload: Dict[str, Any] = {"q": active_q, "gl": gl, "num": safe_num}
+                    if page_no > 1:
+                        break
+                    resp = await client.post("https://google.serper.dev/search", headers=headers, json=retry_payload)
+
+                resp.raise_for_status()
+                data = resp.json()
+                for item in data.get("organic", []):
+                    link = item.get("link") or ""
+                    if not link or is_blocked_platform(link):
+                        continue
+                    dom = extract_root_domain(link)
+                    if any(x["domain"] == dom for x in results):
+                        continue
+                    title = (item.get("title") or dom).split(" - ")[0].split(" | ")[0].strip()
+                    results.append(
+                        {
+                            "company_name": title[:100] or dom,
+                            "website": link,
+                            "domain": dom,
+                            "snippet": (item.get("snippet") or "").strip(),
+                            "phone": "",
+                            "source": "google_web",
+                        }
+                    )
     return results
 
 
@@ -477,39 +515,31 @@ async def deep_hunt_emails_via_google(
     domain: str, api_key: str, gl: str = "us"
 ) -> List[Dict[str, Any]]:
     """
-    全网猎头补刀大招：当客户官网未挂邮箱，或只挂了客服/销售邮箱未挂一手采购邮箱时，
-    自动通过 Google 检索该域名在全网公开渠道（供应商公告、展会黄页、招聘页）留下的采购/进口/高管邮箱！
+    全网猎头补刀大招（兼容 Serper 免费账号规则，不使用被免费层拦截的 @ / OR / 引号算子）
     """
     if not domain or not api_key:
         return []
     headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
-    q = f'"@{domain}" (compras OR importacao OR purchasing OR buyer OR einkauf OR zakupy OR fornecedor OR diretor OR contato OR info OR sales)'
+    queries_try = [
+        f"{domain} email compras importacao purchasing einkauf contato",
+        f"{domain} email contact info",
+    ]
     raw_found: List[str] = []
 
     try:
         async with httpx.AsyncClient(timeout=14.0) as client:
-            resp = await client.post(
-                "https://google.serper.dev/search",
-                headers=headers,
-                json={"q": q, "gl": gl, "num": 10},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                for item in data.get("organic", []):
-                    blob = f"{item.get('title', '')} {item.get('snippet', '')}"
-                    raw_found.extend(extract_emails_from_html(blob))
-
-            # 若加采购限定词没搜到任何邮箱，退一步宽泛搜 "@domain" 把隐藏联系邮箱捞出来
-            if not raw_found:
-                resp2 = await client.post(
+            for q in queries_try:
+                resp = await client.post(
                     "https://google.serper.dev/search",
                     headers=headers,
-                    json={"q": f'"@{domain}"', "gl": gl, "num": 10},
+                    json={"q": q, "gl": gl, "num": 10},
                 )
-                if resp2.status_code == 200:
-                    for item in resp2.json().get("organic", []):
+                if resp.status_code == 200:
+                    for item in resp.json().get("organic", []):
                         blob = f"{item.get('title', '')} {item.get('snippet', '')}"
                         raw_found.extend(extract_emails_from_html(blob))
+                if raw_found:
+                    break
     except Exception:
         return []
 
@@ -525,8 +555,9 @@ async def lookup_website_for_customs_company(
     company_name: str, country: str, api_key: str, gl: str = "us"
 ) -> Optional[Dict[str, str]]:
     """为老海关 Excel 表中仅有公司英文名的采购商联网查找现存官方网站"""
-    q = f'"{company_name}" {country} official website -linkedin -dnb -importgenius -panjiva -zauba'
-    items = await serper_google_search(q, api_key=api_key, mode="google_web", gl=gl, hl="en", num=5)
+    clean_name = re.sub(r'["\'()@:]', " ", company_name or "").strip()
+    q = f"{clean_name} {country} official website"
+    items = await serper_google_search(q, api_key=api_key, mode="google_web", gl=gl, hl="en", num=10)
     for it in items:
         dom = it.get("domain") or ""
         if dom and not is_blocked_platform(dom):

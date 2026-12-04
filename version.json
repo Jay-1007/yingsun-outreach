@@ -1,18 +1,17 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "platform": "windows-x64",
   "build_date": "2026-12-04",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增阿里企业邮箱一键预设与多行批量粘贴导入",
-    "根据邮箱前缀自动生成专属英文落款姓名",
-    "发信时自动将正文落款网址同步为当前企业发件邮箱域名"
+    "支持安装至自定义磁盘目录并将 userdata 数据集中存放",
+    "新增独立图形化卸载程序 Uninstall.exe"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
     "backend/ai_engine.py": "3d3e017ad0fd6bb390282613a839ef99065f45bd049e085644b9784b10b7844c",
-    "backend/config.py": "7a0bc3bec2f0fcafe32336ffe3ddaf23c6312f2dad9243bfdd48be749d286650",
+    "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "de6b6a9db98e7dc466e7e49640d2044c9fd303445b0635e3ddb3a59f498acb0d",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",

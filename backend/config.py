@@ -1,16 +1,52 @@
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 
-# Windows 独立持久化数据目录 (%LOCALAPPDATA%\YingsunPlasticsOutreach)
+
+def _resolve_windows_data_dir() -> Path:
+    legacy_base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    legacy_dir = legacy_base / "YingsunPlasticsOutreach"
+
+    env_override = os.environ.get("YINGSUN_DATA_DIR", "").strip()
+    preferred = Path(env_override) if env_override else (APP_ROOT / "userdata")
+
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        target_dir = preferred
+    except Exception:
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        return legacy_dir
+
+    # 若新安装盘的 userdata 尚未初始化数据库，而旧默认目录已有历史配置/客户库，则自动平滑迁移过来
+    if target_dir.resolve() != legacy_dir.resolve():
+        new_db = target_dir / "outreach.db"
+        old_db = legacy_dir / "outreach.db"
+        if not new_db.exists() and old_db.exists():
+            try:
+                for item_name in ("outreach.db", "uploads", "exports", "attachments"):
+                    src = legacy_dir / item_name
+                    dst = target_dir / item_name
+                    if src.is_file():
+                        shutil.copy2(src, dst)
+                    elif src.is_dir():
+                        shutil.copytree(src, dst, dirs_exist_ok=True)
+            except Exception:
+                pass
+
+    return target_dir
+
+
 if sys.platform == "win32":
-    _base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    DATA_DIR = _base / "YingsunPlasticsOutreach"
+    DATA_DIR = _resolve_windows_data_dir()
 else:
-    DATA_DIR = Path.home() / ".yingsun_plastics_outreach_dev"
+    DATA_DIR = Path(os.environ.get("YINGSUN_DATA_DIR") or (Path.home() / ".yingsun_plastics_outreach_dev"))
 
 ATTACHMENTS_DIR = DATA_DIR / "attachments"
 EXPORTS_DIR = DATA_DIR / "exports"
@@ -28,7 +64,7 @@ def get_local_version_info() -> dict:
             return json.loads(ver_file.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return {"version": "1.2.0", "app_name": "盈顺塑料家居AI拓客", "changelog": []}
+    return {"version": "1.2.3", "app_name": "盈顺塑料家居AI拓客", "changelog": []}
 
 
 COUNTRY_PROFILES = {

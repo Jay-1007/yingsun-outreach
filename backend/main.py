@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import mimetypes
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,6 +39,8 @@ from .database import (
 )
 from .mailer import (
     clean_app_password,
+    derive_sender_person_from_email,
+    extract_custom_sender_domain,
     render_account_placeholders,
     reset_daily_counters_if_needed,
     send_email_via_account,
@@ -111,17 +114,30 @@ class MailAccountReq(BaseModel):
     email: str
     app_password: str
     display_name: str = ""
-    sender_person_name: str = "Jay"
+    sender_person_name: str = ""
     sender_title: str = "Export Manager"
     product_id: int = 0
-    smtp_host: str = "smtp.gmail.com"
+    smtp_host: str = "smtp.qiye.aliyun.com"
     smtp_port: int = 465
-    imap_host: str = "imap.gmail.com"
+    imap_host: str = "imap.qiye.aliyun.com"
     imap_port: int = 993
-    daily_limit: int = 15
-    min_interval_min: int = 12
-    max_interval_min: int = 25
+    daily_limit: int = 10
+    min_interval_min: int = 15
+    max_interval_min: int = 30
     enabled: int = 1
+
+
+class BatchMailAccountReq(BaseModel):
+    raw_lines: str
+    product_id: int = 0
+    sender_title: str = "Export Manager"
+    smtp_host: str = "smtp.qiye.aliyun.com"
+    smtp_port: int = 465
+    imap_host: str = "imap.qiye.aliyun.com"
+    imap_port: int = 993
+    daily_limit: int = 10
+    min_interval_min: int = 15
+    max_interval_min: int = 30
 
 
 class TranslateReq(BaseModel):
@@ -894,19 +910,54 @@ async def api_list_accounts():
     return {"accounts": rows}
 
 
+def _resolve_brand_for_product(product_id: int) -> str:
+    with get_conn() as conn:
+        if product_id > 0:
+            row = conn.execute("SELECT brand_name, name FROM products WHERE id = ?", (product_id,)).fetchone()
+            if row:
+                return (row["brand_name"] or row["name"] or "").strip()
+    active = get_active_product()
+    return (active.get("brand_name") or active.get("name") or "").strip()
+
+
 @app.post("/api/accounts")
 async def api_add_account(req: MailAccountReq):
     em = req.email.strip().lower()
     pwd = clean_app_password(req.app_password)
-    if not em or not pwd:
-        raise HTTPException(400, "请填写邮箱地址与应用专用密码")
+    if not em or "@" not in em or not pwd:
+        raise HTTPException(400, "请填写有效的邮箱地址与密码/专用密码")
 
-    person = req.sender_person_name.strip() or "Jay"
-    disp = req.display_name.strip() or person
+    raw_person = req.sender_person_name.strip()
+    person = derive_sender_person_from_email(em) if (not raw_person or raw_person.lower() == "auto") else raw_person
+    brand = _resolve_brand_for_product(req.product_id)
+    disp = req.display_name.strip() or (f"{person} | {brand}" if brand else person)
+    title = req.sender_title.strip() or "Export Manager"
     enc_pwd = encrypt_secret(pwd)
 
+    smtp_h = req.smtp_host.strip() or "smtp.qiye.aliyun.com"
+    imap_h = req.imap_host.strip() or "imap.qiye.aliyun.com"
+    if em.endswith(("@gmail.com", "@googlemail.com")) and "aliyun" in smtp_h:
+        smtp_h, imap_h = "smtp.gmail.com", "imap.gmail.com"
+
     with get_conn() as conn:
-        try:
+        existing = conn.execute("SELECT id FROM mail_accounts WHERE email = ?", (em,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE mail_accounts SET
+                    app_password = ?, display_name = ?, sender_person_name = ?, sender_title = ?,
+                    product_id = ?, smtp_host = ?, smtp_port = ?, imap_host = ?, imap_port = ?,
+                    daily_limit = ?, min_interval_min = ?, max_interval_min = ?, enabled = 1
+                WHERE id = ?
+                """,
+                (
+                    enc_pwd, disp, person, title, req.product_id,
+                    smtp_h, req.smtp_port, imap_h, req.imap_port,
+                    req.daily_limit, req.min_interval_min, req.max_interval_min, existing["id"],
+                ),
+            )
+            acc_id = existing["id"]
+        else:
             cur = conn.execute(
                 """
                 INSERT INTO mail_accounts (
@@ -916,19 +967,142 @@ async def api_add_account(req: MailAccountReq):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    em, enc_pwd, disp, person, req.sender_title.strip() or "Export Manager",
-                    req.product_id, req.smtp_host.strip(), req.smtp_port,
-                    req.imap_host.strip(), req.imap_port,
+                    em, enc_pwd, disp, person, title,
+                    req.product_id, smtp_h, req.smtp_port,
+                    imap_h, req.imap_port,
                     req.daily_limit, req.min_interval_min, req.max_interval_min,
                     today_str(), req.enabled, now_str(),
                 ),
             )
             acc_id = cur.lastrowid
-        except Exception as exc:
-            raise HTTPException(400, f"添加邮箱失败（可能已存在该账号）: {exc}")
 
-    add_log("邮箱池", f"新增发信邮箱 {em}（落款人名: {person}，授权码已本地加密存储，每日上限 {req.daily_limit} 封）", "info")
-    return {"ok": True, "id": acc_id}
+    dom_hint = extract_custom_sender_domain(em)
+    add_log(
+        "邮箱池",
+        f"配置发信邮箱 {em}（自动落款: {person}" + (f" · 域名同步: {dom_hint}" if dom_hint else "") + f"，上限 {req.daily_limit} 封/天）",
+        "info",
+    )
+    return {"ok": True, "id": acc_id, "person": person, "display_name": disp}
+
+
+@app.post("/api/accounts/batch")
+async def api_batch_add_accounts(req: BatchMailAccountReq):
+    lines = [ln.strip() for ln in (req.raw_lines or "").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        raise HTTPException(400, "请粘贴至少一行『邮箱 密码』记录")
+
+    brand = _resolve_brand_for_product(req.product_id)
+    title = req.sender_title.strip() or "Export Manager"
+    smtp_h = req.smtp_host.strip() or "smtp.qiye.aliyun.com"
+    imap_h = req.imap_host.strip() or "imap.qiye.aliyun.com"
+
+    added = 0
+    updated = 0
+    skipped = 0
+    imported_preview: List[str] = []
+
+    with get_conn() as conn:
+        for ln in lines:
+            # 支持空格、Tab(Excel直接复制两列)、逗号、分号、竖线或冒号分隔
+            parts = [p.strip() for p in re.split(r"[\t,;，；|]+|\s+", ln) if p.strip()]
+            if len(parts) < 2 or "@" not in parts[0]:
+                skipped += 1
+                continue
+            em = parts[0].lower()
+            pwd = clean_app_password(parts[1])
+            if not pwd:
+                skipped += 1
+                continue
+
+            custom_person = " ".join(parts[2:]).strip() if len(parts) >= 3 else ""
+            person = custom_person or derive_sender_person_from_email(em)
+            disp = f"{person} | {brand}" if brand else person
+            enc_pwd = encrypt_secret(pwd)
+
+            cur_smtp, cur_imap = smtp_h, imap_h
+            if em.endswith(("@gmail.com", "@googlemail.com")) and "aliyun" in cur_smtp:
+                cur_smtp, cur_imap = "smtp.gmail.com", "imap.gmail.com"
+
+            existing = conn.execute("SELECT id FROM mail_accounts WHERE email = ?", (em,)).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE mail_accounts SET
+                        app_password = ?, display_name = ?, sender_person_name = ?, sender_title = ?,
+                        product_id = ?, smtp_host = ?, smtp_port = ?, imap_host = ?, imap_port = ?,
+                        daily_limit = ?, min_interval_min = ?, max_interval_min = ?, enabled = 1
+                    WHERE id = ?
+                    """,
+                    (
+                        enc_pwd, disp, person, title, req.product_id,
+                        cur_smtp, req.smtp_port, cur_imap, req.imap_port,
+                        req.daily_limit, req.min_interval_min, req.max_interval_min, existing["id"],
+                    ),
+                )
+                updated += 1
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO mail_accounts (
+                        email, app_password, display_name, sender_person_name, sender_title,
+                        product_id, smtp_host, smtp_port, imap_host, imap_port,
+                        daily_limit, min_interval_min, max_interval_min, sent_date, enabled, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        em, enc_pwd, disp, person, title, req.product_id,
+                        cur_smtp, req.smtp_port, cur_imap, req.imap_port,
+                        req.daily_limit, req.min_interval_min, req.max_interval_min,
+                        today_str(), now_str(),
+                    ),
+                )
+                added += 1
+            imported_preview.append(f"{em} → {person}")
+
+    if added == 0 and updated == 0:
+        raise HTTPException(400, "未能识别出有效的『邮箱 + 密码』行，请检查每行是否包含邮箱与密码（用空格或Tab隔开）")
+
+    add_log(
+        "批量导号",
+        f"批量导入发信邮箱完成：新增 {added} 个、更新 {updated} 个（已按邮箱前缀自动生成专属业务员落款与同域网址）",
+        "success",
+    )
+    return {
+        "ok": True,
+        "added": added,
+        "updated": updated,
+        "skipped": skipped,
+        "preview": imported_preview[:10],
+    }
+
+
+@app.post("/api/accounts/test_all")
+async def api_test_all_accounts():
+    with get_conn() as conn:
+        accs = rows_to_list(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 ORDER BY id ASC").fetchall())
+    if not accs:
+        raise HTTPException(400, "当前没有已启用的发信邮箱账号")
+
+    sem = asyncio.Semaphore(5)
+    ok_cnt = 0
+    fail_cnt = 0
+
+    async def _check_one(a: Dict[str, Any]):
+        nonlocal ok_cnt, fail_cnt
+        async with sem:
+            ok, msg = await verify_mail_account(a)
+            with get_conn() as c2:
+                c2.execute(
+                    "UPDATE mail_accounts SET status_note = ? WHERE id = ?",
+                    ("连接正常" if ok else msg[:40], a["id"]),
+                )
+            if ok:
+                ok_cnt += 1
+            else:
+                fail_cnt += 1
+
+    await asyncio.gather(*[_check_one(a) for a in accs])
+    return {"ok": True, "ok_count": ok_cnt, "fail_count": fail_cnt, "total": len(accs)}
 
 
 @app.post("/api/accounts/{acc_id}/toggle")

@@ -331,66 +331,104 @@
     </div>
   </div>
 
-  <!-- 添加 Gmail / 企业邮箱弹窗 -->
+  <!-- 添加 / 批量导入企业邮箱与 Gmail 弹窗 -->
   <div id="accountModal" class="modal-mask">
-    <div class="modal-box">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-        <strong style="font-size:15px;">添加发信邮箱账号（支持按业务线隔离与独立人名）</strong>
+    <div class="modal-box" style="width:580px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <strong style="font-size:15px;">添加发信邮箱（自动按邮箱前缀生成落款与同域网址）</strong>
         <button onclick="document.getElementById('accountModal').style.display='none'" style="color:var(--muted); font-size:18px;">✕</button>
       </div>
+
+      <!-- 模式切换：批量导入 vs 单个添加 -->
+      <div style="display:flex; gap:6px; background:#f1f5f9; padding:4px; border-radius:9px; margin-bottom:12px;">
+        <button id="accTabBatch" class="btn btn-primary" style="flex:1; justify-content:center; padding:6px 10px;" onclick="switchAccModalTab('batch')">📋 批量粘贴导入子邮箱（推荐）</button>
+        <button id="accTabSingle" class="btn btn-secondary" style="flex:1; justify-content:center; padding:6px 10px; border:none;" onclick="switchAccModalTab('single')">➕ 单个添加邮箱</button>
+      </div>
+
       <div style="display:flex; flex-direction:column; gap:11px;">
         <div>
-          <label class="label">该邮箱专门用于哪条业务线？（彻底隔离不串号）</label>
-          <select id="accProdSelect" class="select"></select>
+          <label class="label">1. 选择邮箱服务商（一键自动填入官方 SSL 收发服务器）</label>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" id="prov-aliyun" class="btn btn-primary" style="padding:5px 11px; font-size:12px;" onclick="applyMailProviderPreset('aliyun')">阿里企业邮箱</button>
+            <button type="button" id="prov-gmail" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="applyMailProviderPreset('gmail')">Google Gmail</button>
+            <button type="button" id="prov-tencent" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="applyMailProviderPreset('tencent')">腾讯企业邮</button>
+            <button type="button" id="prov-netease" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="applyMailProviderPreset('netease')">网易企业邮</button>
+          </div>
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+
+        <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
           <div>
-            <label class="label">该邮箱绑定的业务员英文名（一号一人名）</label>
-            <input id="accPerson" class="input" value="Jay" placeholder="如 Jay / Elena / Lucas" />
+            <label class="label">所属业务线（物理隔离不串号）</label>
+            <select id="accProdSelect" class="select"></select>
           </div>
           <div>
-            <label class="label">业务员头衔</label>
+            <label class="label">统一职位头衔</label>
             <input id="accTitle" class="input" value="Export Manager" placeholder="Export Manager" />
           </div>
         </div>
-        <div>
-          <label class="label">邮箱地址（支持免费备用 @gmail.com 或企业邮箱）</label>
-          <input id="accEmail" class="input" placeholder="example@gmail.com" />
+
+        <!-- 批量导入面板 -->
+        <div id="accPaneBatch" style="display:flex; flex-direction:column; gap:6px;">
+          <label class="label">2. 多行粘贴『子邮箱 + 三方客户端密码』（支持从 Excel 直接复制两列粘贴，一行一个）</label>
+          <textarea id="accBatchLines" rows="6" class="textarea" style="font-family:monospace; font-size:12px; line-height:1.6;" oninput="updateBatchPreview()" placeholder="elena@yingshunplastics.com   你的三方客户端密码&#10;lucas.wang@yingshunplastics.com   你的三方客户端密码&#10;sales01@yingshunplastics.com   你的三方客户端密码"></textarea>
+          <div id="accBatchPreview" style="font-size:11.5px; color:var(--success); background:var(--success-soft); padding:7px 10px; border-radius:7px; line-height:1.5;">
+            ✨ 无需手填人名：将自动根据每个邮箱前缀生成专属英文名落款，并将正文落款网址自动同步为该邮箱后缀域名！
+          </div>
         </div>
-        <div>
-          <label class="label">16 位应用专用密码（Google 账号两步验证里生成的专用码，带空格直接粘贴即可）</label>
-          <input id="accPwd" type="password" class="input" placeholder="abcd efgh ijkl mnop" />
+
+        <!-- 单个添加面板 -->
+        <div id="accPaneSingle" style="display:none; flex-direction:column; gap:9px;">
+          <div>
+            <label class="label">邮箱地址（输入后自动识别人名与同域落款）</label>
+            <input id="accEmail" class="input" oninput="updateSingleAccPreview()" placeholder="如 elena@yingshunplastics.com" />
+          </div>
+          <div>
+            <label class="label">三方客户端安全密码 / 应用专用密码</label>
+            <input id="accPwd" type="password" class="input" placeholder="填入阿里企业邮三方客户端安全密码或 Gmail 16位专用码" />
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div>
+              <label class="label">业务员英文名（留空则按前缀自动生成）</label>
+              <input id="accPerson" class="input" oninput="updateSingleAccPreview()" placeholder="自动识别（也可手填覆盖）" />
+            </div>
+            <div>
+              <label class="label">收件箱显示全称（留空自动拼接商号）</label>
+              <input id="accName" class="input" placeholder="如 Elena | Yingsun Plastics" />
+            </div>
+          </div>
+          <div id="accSinglePreview" style="font-size:11.5px; color:var(--success); background:var(--success-soft); padding:7px 10px; border-radius:7px;">
+            ✨ 输入邮箱后将在此实时预览自动生成的发件人名称与落款网址
+          </div>
         </div>
-        <div>
-          <label class="label">发件人显示全称（老外收件箱列表看到的名字，如 Jay | Yingsun Plastics）</label>
-          <input id="accName" class="input" placeholder="Jay | Yingsun Plastics" />
-        </div>
+
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
           <div>
-            <label class="label">每日最大发信数</label>
-            <input id="accLimit" type="number" value="15" class="input" />
+            <label class="label">单号每日上限(新域建议10)</label>
+            <input id="accLimit" type="number" value="10" class="input" />
           </div>
           <div>
             <label class="label">最小间隔(分钟)</label>
-            <input id="accMinInt" type="number" value="12" class="input" />
+            <input id="accMinInt" type="number" value="15" class="input" />
           </div>
           <div>
             <label class="label">最大间隔(分钟)</label>
-            <input id="accMaxInt" type="number" value="25" class="input" />
+            <input id="accMaxInt" type="number" value="30" class="input" />
           </div>
         </div>
+
         <details style="font-size:12px; color:var(--muted);">
-          <summary style="cursor:pointer;">非 Gmail 企业邮箱服务器设置（Gmail 默认不用改）</summary>
+          <summary style="cursor:pointer;">查看 / 自定义 SMTP 与 IMAP 服务器端口（已按上方所选服务商自动填好）</summary>
           <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px; margin-top:8px;">
-            <input id="accSmtpHost" class="input" value="smtp.gmail.com" placeholder="SMTP 服务器" />
+            <input id="accSmtpHost" class="input" value="smtp.qiye.aliyun.com" placeholder="SMTP 服务器" />
             <input id="accSmtpPort" type="number" class="input" value="465" placeholder="端口" />
-            <input id="accImapHost" class="input" value="imap.gmail.com" placeholder="IMAP 服务器" />
+            <input id="accImapHost" class="input" value="imap.qiye.aliyun.com" placeholder="IMAP 服务器" />
             <input id="accImapPort" type="number" class="input" value="993" placeholder="端口" />
           </div>
         </details>
-        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
+
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
           <button class="btn btn-secondary" onclick="document.getElementById('accountModal').style.display='none'">取消</button>
-          <button class="btn btn-primary" onclick="submitNewAccount()">保存添加</button>
+          <button id="accSubmitBtn" class="btn btn-primary" onclick="submitAccountModal()">一键批量导入</button>
         </div>
       </div>
     </div>
@@ -626,12 +664,15 @@
         <div class="settings-grid">
           <!-- 左栏：多邮箱池 -->
           <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
               <div>
-                <div style="font-size:14px; font-weight:700;">发信邮箱账号池（支持多 Gmail 轮流发）</div>
-                <div style="font-size:12px; color:var(--muted); margin-top:2px;">自动错峰接力，跟进邮件与回信自动锁定原发件邮箱</div>
+                <div style="font-size:14px; font-weight:700;">发信邮箱账号池（支持阿里企业邮箱矩阵轮发）</div>
+                <div style="font-size:12px; color:var(--muted); margin-top:2px;">自动按邮箱前缀生成人名与同域网址落款，跟进信与回信自动锁定原账号</div>
               </div>
-              <button class="btn btn-primary" onclick="openAddAccountModal()">+ 添加邮箱</button>
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-secondary" onclick="testAllMailAccounts()">一键全测连接</button>
+                <button class="btn btn-primary" onclick="openAddAccountModal()">+ 添加 / 批量导入</button>
+              </div>
             </div>
             <div id="accountsContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
           </div>
@@ -1399,6 +1440,115 @@
     }
 
     // ==================== 系统设置、邮箱池与在线更新 ====================
+    let currentAccModalTab = 'batch';
+    const GENERIC_WORDS_JS = new Set([
+      'sales','sale','export','exports','import','imports','info','contact','service','services',
+      'support','admin','office','mail','email','team','marketing','market','trade','trading',
+      'business','b2b','vip','order','orders','inquiry','enquiry','quote','quotation','manager',
+      'director','ceo','boss','supply','supplier','factory','oem','odm','hello','hi','cs','hr',
+      'finance','account','postmaster','webmaster'
+    ]);
+    const FALLBACK_NAMES_JS = [
+      'Jay','Elena','Lucas','Claire','Daniel','Hannah','Leo','Sophia','Ryan','Chloe',
+      'Ethan','Olivia','Nathan','Grace','Victor','Emma','Aaron','Mia','Jason','Rachel'
+    ];
+    const PUBLIC_DOMAINS_JS = new Set([
+      'gmail.com','googlemail.com','outlook.com','hotmail.com','live.com','msn.com','yahoo.com',
+      'icloud.com','me.com','qq.com','vip.qq.com','163.com','126.com','yeah.net','sina.com',
+      'sohu.com','foxmail.com','aliyun.com'
+    ]);
+
+    function derivePersonJs(emailAddr) {
+      const em = (emailAddr || '').trim().toLowerCase();
+      const local = em.split('@')[0] || '';
+      const tokens = local.split(/[._\-+]+/).filter(Boolean);
+      const clean = [];
+      for (const tok of tokens) {
+        const alpha = tok.replace(/^\d+|\d+$/g, '');
+        if (!alpha || !/^[a-z]+$/.test(alpha)) continue;
+        if (GENERIC_WORDS_JS.has(alpha)) continue;
+        if (alpha.length < 2 || alpha.length > 15) continue;
+        clean.push(alpha.charAt(0).toUpperCase() + alpha.slice(1));
+        if (clean.length >= 2) break;
+      }
+      if (clean.length > 0) return clean.join(' ');
+      let hash = 0;
+      for (let i = 0; i < em.length; i++) hash = ((hash * 31) + em.charCodeAt(i)) >>> 0;
+      return FALLBACK_NAMES_JS[hash % FALLBACK_NAMES_JS.length];
+    }
+
+    function customDomainJs(emailAddr) {
+      const em = (emailAddr || '').trim().toLowerCase();
+      if (!em.includes('@')) return '';
+      const dom = em.split('@')[1].trim();
+      return (!dom || PUBLIC_DOMAINS_JS.has(dom)) ? '' : dom;
+    }
+
+    function switchAccModalTab(tab) {
+      currentAccModalTab = tab;
+      document.getElementById('accPaneBatch').style.display = tab === 'batch' ? 'flex' : 'none';
+      document.getElementById('accPaneSingle').style.display = tab === 'single' ? 'flex' : 'none';
+      document.getElementById('accTabBatch').className = 'btn ' + (tab === 'batch' ? 'btn-primary' : 'btn-secondary');
+      document.getElementById('accTabSingle').className = 'btn ' + (tab === 'single' ? 'btn-primary' : 'btn-secondary');
+      document.getElementById('accSubmitBtn').textContent = tab === 'batch' ? '一键批量导入' : '保存添加';
+    }
+
+    function applyMailProviderPreset(prov) {
+      const presets = {
+        aliyun: { smtp: 'smtp.qiye.aliyun.com', sp: 465, imap: 'imap.qiye.aliyun.com', ip: 993 },
+        gmail:  { smtp: 'smtp.gmail.com',       sp: 465, imap: 'imap.gmail.com',       ip: 993 },
+        tencent:{ smtp: 'smtp.exmail.qq.com',   sp: 465, imap: 'imap.exmail.qq.com',   ip: 993 },
+        netease:{ smtp: 'smtphz.qiye.163.com',  sp: 465, imap: 'imaphz.qiye.163.com',  ip: 993 }
+      };
+      const p = presets[prov] || presets.aliyun;
+      document.getElementById('accSmtpHost').value = p.smtp;
+      document.getElementById('accSmtpPort').value = p.sp;
+      document.getElementById('accImapHost').value = p.imap;
+      document.getElementById('accImapPort').value = p.ip;
+      ['aliyun', 'gmail', 'tencent', 'netease'].forEach(k => {
+        document.getElementById('prov-' + k).className = 'btn ' + (k === prov ? 'btn-primary' : 'btn-secondary');
+      });
+    }
+
+    function updateBatchPreview() {
+      const raw = document.getElementById('accBatchLines').value || '';
+      const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+      const box = document.getElementById('accBatchPreview');
+      if (lines.length === 0) {
+        box.innerHTML = '✨ 无需手填人名：将自动根据每个邮箱前缀生成专属英文名落款，并将正文落款网址自动同步为该邮箱后缀域名！';
+        return;
+      }
+      const items = [];
+      for (const ln of lines) {
+        const parts = ln.split(/[\t,;，；|]+|\s+/).filter(Boolean);
+        if (parts.length >= 2 && parts[0].includes('@')) {
+          const em = parts[0].toLowerCase();
+          const pName = parts.length >= 3 ? parts.slice(2).join(' ') : derivePersonJs(em);
+          const dom = customDomainJs(em);
+          items.push(`${escapeHtml(em)} → <strong>${escapeHtml(pName)}</strong>` + (dom ? ` (Web: ${escapeHtml(dom)})` : ''));
+        }
+      }
+      box.innerHTML = items.length > 0
+        ? `✅ 已识别 <strong>${items.length}</strong> 个有效邮箱，自动落款预览：<br/>` + items.slice(0, 5).join(' · ') + (items.length > 5 ? ` 等共 ${items.length} 个` : '')
+        : '⚠️ 请确保每行包含「邮箱 + 空格 + 密码」';
+    }
+
+    function updateSingleAccPreview() {
+      const em = document.getElementById('accEmail').value.trim().toLowerCase();
+      const manualP = document.getElementById('accPerson').value.trim();
+      const box = document.getElementById('accSinglePreview');
+      if (!em || !em.includes('@')) {
+        box.textContent = '✨ 输入邮箱后将在此实时预览自动生成的发件人名称与落款网址';
+        return;
+      }
+      if (em.endsWith('@gmail.com')) applyMailProviderPreset('gmail');
+      const pName = manualP || derivePersonJs(em);
+      const dom = customDomainJs(em);
+      const brand = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.brand_name) || 'Yingsun Plastics';
+      box.innerHTML = `✨ 自动发件人：<strong>${escapeHtml(pName)} | ${escapeHtml(brand)}</strong>` +
+        (dom ? ` · 正文落款网址自动同步为：<strong>Web: ${escapeHtml(dom)}</strong>` : '');
+    }
+
     function openAddAccountModal() {
       const prods = (cachedOverview && cachedOverview.products) || [];
       const activeId = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 0;
@@ -1408,8 +1558,10 @@
       ).join('') + `<option value="0">全部产品线通用</option>`;
       const curProd = prods.find(x => x.id === activeId);
       if (curProd && curProd.brand_name) {
-        document.getElementById('accName').placeholder = `Jay | ${curProd.brand_name}`;
+        document.getElementById('accName').placeholder = `Elena | ${curProd.brand_name}`;
       }
+      switchAccModalTab('batch');
+      applyMailProviderPreset('aliyun');
       document.getElementById('accountModal').style.display = 'flex';
     }
 
@@ -1433,19 +1585,21 @@
         const accs = accRes.accounts || [];
         if (accs.length === 0) {
           accBox.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted); background:#f8fafc; border-radius:10px;">
-            尚未添加发信邮箱，点击右上角「+ 添加邮箱」填入你的备用免费 Gmail 与 16 位应用专用密码即可
+            尚未添加发信邮箱，点击右上角「+ 添加 / 批量导入」粘贴你的阿里企业邮箱子账号与三方客户端密码即可自动生成落款
           </div>`;
         } else {
-          accBox.innerHTML = accs.map(a => `
+          accBox.innerHTML = accs.map(a => {
+            const cDom = customDomainJs(a.email);
+            return `
             <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:#fafbfc; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <div>
-                <div style="font-weight:600; font-family:monospace;">
-                  ${a.enabled ? '🟢' : '⏸️'} ${escapeHtml(a.email)}
-                  <span class="pill pill-blue" style="font-family:sans-serif; margin-left:6px;">专线：${escapeHtml(a.product_name || '通用')}</span>
-                  <span class="pill pill-green" style="font-family:sans-serif;">落款：${escapeHtml(a.sender_person_name || 'Jay')}</span>
+                <div style="font-weight:600; font-family:monospace; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span>${a.enabled ? '🟢' : '⏸️'} ${escapeHtml(a.email)}</span>
+                  <span class="pill pill-green" style="font-family:sans-serif;">自动落款：${escapeHtml(a.sender_person_name || derivePersonJs(a.email))}</span>
+                  ${cDom ? `<span class="pill pill-blue" style="font-family:sans-serif;">同域网址：${escapeHtml(cDom)}</span>` : ''}
                 </div>
                 <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">
-                  今日已发 <strong>${a.sent_today} / ${a.daily_limit}</strong> 封 · 间隔 ${a.min_interval_min}~${a.max_interval_min} 分钟 · ${escapeHtml(a.status_note || '')}
+                  今日已发 <strong>${a.sent_today} / ${a.daily_limit}</strong> 封 · 间隔 ${a.min_interval_min}~${a.max_interval_min} 分钟 · 服务器 ${escapeHtml(a.smtp_host || '')} · ${escapeHtml(a.status_note || '')}
                 </div>
               </div>
               <div style="display:flex; gap:6px;">
@@ -1454,38 +1608,67 @@
                 <button class="btn btn-danger" style="padding:4px 9px; font-size:11.5px;" onclick="deleteMailAcc(${a.id})">删除</button>
               </div>
             </div>
-          `).join('');
+          `;
+          }).join('');
         }
       } catch (e) {
         showToast(e.message, true);
       }
     }
 
-    async function submitNewAccount() {
-      const payload = {
-        email: document.getElementById('accEmail').value.trim(),
-        app_password: document.getElementById('accPwd').value.trim(),
-        display_name: document.getElementById('accName').value.trim(),
-        sender_person_name: document.getElementById('accPerson').value.trim() || 'Jay',
+    async function submitAccountModal() {
+      const common = {
         sender_title: document.getElementById('accTitle').value.trim() || 'Export Manager',
         product_id: parseInt(document.getElementById('accProdSelect').value || '0', 10),
-        daily_limit: parseInt(document.getElementById('accLimit').value || '15', 10),
-        min_interval_min: parseInt(document.getElementById('accMinInt').value || '12', 10),
-        max_interval_min: parseInt(document.getElementById('accMaxInt').value || '25', 10),
-        smtp_host: document.getElementById('accSmtpHost').value.trim(),
+        daily_limit: parseInt(document.getElementById('accLimit').value || '10', 10),
+        min_interval_min: parseInt(document.getElementById('accMinInt').value || '15', 10),
+        max_interval_min: parseInt(document.getElementById('accMaxInt').value || '30', 10),
+        smtp_host: document.getElementById('accSmtpHost').value.trim() || 'smtp.qiye.aliyun.com',
         smtp_port: parseInt(document.getElementById('accSmtpPort').value || '465', 10),
-        imap_host: document.getElementById('accImapHost').value.trim(),
-        imap_port: parseInt(document.getElementById('accImapPort').value || '993', 10),
-        enabled: 1
+        imap_host: document.getElementById('accImapHost').value.trim() || 'imap.qiye.aliyun.com',
+        imap_port: parseInt(document.getElementById('accImapPort').value || '993', 10)
       };
+
       try {
-        await apiJson('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
-        document.getElementById('accountModal').style.display = 'none';
-        document.getElementById('accEmail').value = '';
-        document.getElementById('accPwd').value = '';
-        showToast('邮箱添加成功！已绑定专属业务线与人名');
+        if (currentAccModalTab === 'batch') {
+          const raw_lines = document.getElementById('accBatchLines').value;
+          const res = await apiJson('/api/accounts/batch', {
+            method: 'POST',
+            body: JSON.stringify({ ...common, raw_lines })
+          });
+          document.getElementById('accountModal').style.display = 'none';
+          document.getElementById('accBatchLines').value = '';
+          showToast(`批量导入成功！新增 ${res.added} 个、更新 ${res.updated} 个账号，已自动配置专属落款`);
+        } else {
+          const payload = {
+            ...common,
+            email: document.getElementById('accEmail').value.trim(),
+            app_password: document.getElementById('accPwd').value.trim(),
+            display_name: document.getElementById('accName').value.trim(),
+            sender_person_name: document.getElementById('accPerson').value.trim(),
+            enabled: 1
+          };
+          const res = await apiJson('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
+          document.getElementById('accountModal').style.display = 'none';
+          document.getElementById('accEmail').value = '';
+          document.getElementById('accPwd').value = '';
+          document.getElementById('accPerson').value = '';
+          document.getElementById('accName').value = '';
+          showToast(`添加成功！已自动生成落款：${res.display_name}`);
+        }
         loadSettingsForm();
         refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function testAllMailAccounts() {
+      showToast('正在并发验证全部已启用邮箱的 SMTP 与 IMAP 连接...');
+      try {
+        const res = await apiJson('/api/accounts/test_all', { method: 'POST' });
+        showToast(`连接测试完毕：正常 ${res.ok_count} 个` + (res.fail_count > 0 ? `，异常 ${res.fail_count} 个（请看卡片提示）` : '，全部畅通！'), res.fail_count > 0);
+        loadSettingsForm();
       } catch (e) {
         showToast(e.message, true);
       }

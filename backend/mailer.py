@@ -7,10 +7,11 @@ import random
 import re
 import smtplib
 import ssl
+import zlib
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import make_msgid, parseaddr
+from email.utils import formataddr, make_msgid, parseaddr
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -50,11 +51,100 @@ def reset_daily_counters_if_needed() -> None:
         )
 
 
+GENERIC_PREFIX_WORDS = {
+    "sales", "sale", "export", "exports", "import", "imports", "info", "contact",
+    "service", "services", "support", "admin", "office", "mail", "email", "team",
+    "marketing", "market", "trade", "trading", "business", "b2b", "vip", "order",
+    "orders", "inquiry", "enquiry", "quote", "quotation", "manager", "director",
+    "ceo", "boss", "supply", "supplier", "factory", "oem", "odm", "hello", "hi",
+    "cs", "hr", "finance", "account", "postmaster", "webmaster",
+}
+
+FALLBACK_ENGLISH_NAMES = [
+    "Jay", "Elena", "Lucas", "Claire", "Daniel", "Hannah", "Leo", "Sophia",
+    "Ryan", "Chloe", "Ethan", "Olivia", "Nathan", "Grace", "Victor", "Emma",
+    " Aaron".strip(), "Mia", "Jason", "Rachel",
+]
+
+PUBLIC_WEBMAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
+    "msn.com", "yahoo.com", "icloud.com", "me.com", "qq.com", "vip.qq.com",
+    "163.com", "126.com", "yeah.net", "sina.com", "sohu.com", "foxmail.com",
+    "aliyun.com",
+}
+
+
+def derive_sender_person_from_email(email_addr: str) -> str:
+    """
+    根据发件邮箱前缀自动生成自然得体的英文业务员落款姓名：
+    - elena@yingshunplastics.com -> 'Elena'
+    - lucas.wang@yingshunplastics.com -> 'Lucas Wang'
+    - jay01@yingshunplastics.com -> 'Jay'
+    - sales02@ / export@ / 888@ 等职能词或编号号 -> 按邮箱哈希稳定分配固定自然英文名，避免出现生硬的 'Sales02'
+    """
+    em = (email_addr or "").strip().lower()
+    local = em.split("@")[0] if "@" in em else em
+    raw_tokens = [t for t in re.split(r"[._\-+]+", local) if t]
+
+    clean_parts: List[str] = []
+    for tok in raw_tokens:
+        alpha = re.sub(r"\d+$", "", tok)
+        alpha = re.sub(r"^\d+", "", alpha)
+        if not alpha or not re.fullmatch(r"[a-z]+", alpha):
+            continue
+        if alpha in GENERIC_PREFIX_WORDS:
+            continue
+        if len(alpha) < 2 or len(alpha) > 15:
+            continue
+        clean_parts.append(alpha.capitalize())
+        if len(clean_parts) >= 2:
+            break
+
+    if clean_parts:
+        return " ".join(clean_parts)
+
+    idx = zlib.crc32(em.encode("utf-8")) % len(FALLBACK_ENGLISH_NAMES)
+    return FALLBACK_ENGLISH_NAMES[idx]
+
+
+def extract_custom_sender_domain(email_addr: str) -> str:
+    """若发件邮箱为企业自有域名/副域名，提取其根域名供落款网址自动同步；公共邮箱返回空字符串"""
+    em = (email_addr or "").strip().lower()
+    if "@" not in em:
+        return ""
+    dom = em.split("@", 1)[1].strip()
+    if not dom or dom in PUBLIC_WEBMAIL_DOMAINS:
+        return ""
+    return dom
+
+
 def render_account_placeholders(text: str, account: Dict[str, Any]) -> str:
-    """发信前将邮件正文中的 {SENDER_NAME} 与 {SENDER_TITLE} 替换为实际发件邮箱绑定的专属业务员姓名与职位"""
-    person = (account.get("sender_person_name") or account.get("display_name") or "Jay").split("|")[0].strip()
+    """
+    发信前动态渲染落款占位符：
+    1. 将 {SENDER_NAME} 替换为账号专属人名（若未填或为 auto 则按邮箱前缀自动生成）；
+    2. 将 {SENDER_TITLE} 替换为职位头衔；
+    3. 若发件账号属于企业域名（如 @yingshunplastics.com），自动将 {SENDER_DOMAIN} 及落款中的 Web: xxx.com 同步为当前发件邮箱域名，提升反垃圾邮件同域信任分！
+    """
+    sender_email = (account.get("email") or "").strip()
+    raw_person = (account.get("sender_person_name") or "").strip()
+    if not raw_person or raw_person.lower() == "auto":
+        person = derive_sender_person_from_email(sender_email)
+    else:
+        person = raw_person.split("|")[0].strip()
+
     title = (account.get("sender_title") or "Export Manager").strip()
     out = (text or "").replace("{SENDER_NAME}", person).replace("{SENDER_TITLE}", title)
+
+    custom_dom = extract_custom_sender_domain(sender_email)
+    if custom_dom:
+        out = out.replace("{SENDER_DOMAIN}", custom_dom)
+        out = re.sub(
+            r"(?i)(\bWeb\s*:\s*)(?:https?://)?(?:www\.)?[a-z0-9.\-]+\.[a-z]{2,12}",
+            rf"\g<1>{custom_dom}",
+            out,
+        )
+    else:
+        out = out.replace("{SENDER_DOMAIN}", "www.yingsunplastics.com")
     return out
 
 
@@ -147,7 +237,7 @@ def _send_smtp_sync(
     msg_id = make_msgid(domain=domain_part)
 
     msg = EmailMessage()
-    msg["From"] = f"{sender_name} <{sender_email}>" if sender_name else sender_email
+    msg["From"] = formataddr((sender_name, sender_email)) if sender_name else sender_email
     msg["To"] = to_email.strip()
     msg["Subject"] = subject.strip()
     msg["Message-ID"] = msg_id

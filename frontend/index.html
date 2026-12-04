@@ -778,10 +778,23 @@
     }
 
     async function apiJson(url, opts = {}) {
-      const resp = await fetch(url, {
-        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-        ...opts
-      });
+      let resp;
+      try {
+        resp = await fetch(url, {
+          headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          ...opts
+        });
+      } catch (netErr) {
+        await new Promise(r => setTimeout(r, 550));
+        try {
+          resp = await fetch(url, {
+            headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+            ...opts
+          });
+        } catch (_) {
+          throw new Error('本地后台服务正在重连中，请稍候 1 秒重试');
+        }
+      }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data.detail || data.error || ('请求失败 ' + resp.status));
@@ -1793,6 +1806,7 @@
         document.getElementById('updatePopup').style.display = 'none';
         showToast(res.message);
         // 等待后台新进程在 0.8s~4s 内热重启完成后无缝重载界面与图标
+        window._reloadingForUpdate = true;
         setTimeout(async () => {
           for (let i = 0; i < 16; i++) {
             try {
@@ -1823,6 +1837,25 @@
     // 启动初始化与定时静默同步
     refreshOverview();
     setInterval(refreshOverview, 3500);
+
+    // 桌面端免节流心跳保活（Web Worker 不受最小化后台标签页节流影响）+ 关闭窗口优雅回收后台通知
+    (function setupDesktopLifecycle() {
+      const pingUrl = window.location.origin + '/api/ping';
+      fetch(pingUrl, { cache: 'no-store' }).catch(() => {});
+      try {
+        const blob = new Blob([
+          `const u = ${JSON.stringify(pingUrl)}; setInterval(() => { fetch(u, {cache:'no-store'}).catch(()=>{}); }, 3000);`
+        ], { type: 'application/javascript' });
+        window._hbWorker = new Worker(URL.createObjectURL(blob));
+      } catch (_) {
+        setInterval(() => { fetch(pingUrl, { cache: 'no-store' }).catch(() => {}); }, 3000);
+      }
+      window.addEventListener('pagehide', () => {
+        if (!window._reloadingForUpdate && navigator.sendBeacon) {
+          navigator.sendBeacon('/api/window_closed', '');
+        }
+      });
+    })();
 
     // 打开软件立即自动检查新版本（若刚开机网络未就绪则 12 秒后自动补查一次），并在运行中每 15 分钟静默巡检新推送
     setTimeout(async () => {

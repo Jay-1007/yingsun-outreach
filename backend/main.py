@@ -2,7 +2,10 @@ import asyncio
 import io
 import json
 import mimetypes
+import os
 import re
+import sys
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -51,12 +54,50 @@ from .updater import apply_online_update, check_for_updates
 from .worker import worker
 
 
+_last_ui_ping_ts: float = 0.0
+_has_seen_ui_client: bool = False
+_updating_in_progress: bool = False
+_close_timer_task: Optional[asyncio.Task] = None
+
+
+def _touch_ui_heartbeat() -> None:
+    global _last_ui_ping_ts, _has_seen_ui_client, _close_timer_task
+    _last_ui_ping_ts = time.monotonic()
+    _has_seen_ui_client = True
+    if _close_timer_task and not _close_timer_task.done():
+        _close_timer_task.cancel()
+        _close_timer_task = None
+
+
+def _trigger_graceful_desktop_exit() -> None:
+    try:
+        (DATA_DIR / ".graceful_exit").write_text("1", encoding="utf-8")
+    except Exception:
+        pass
+    os._exit(0)
+
+
+async def _desktop_watchdog_loop() -> None:
+    """在 Windows 桌面启动器模式下监控前端存活心跳，若浏览器异常退出超过 35 秒无心跳则自动回收后台"""
+    if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR"):
+        return
+    await asyncio.sleep(35.0)
+    while True:
+        await asyncio.sleep(5.0)
+        if _updating_in_progress:
+            continue
+        if _has_seen_ui_client and (time.monotonic() - _last_ui_ping_ts) > 35.0:
+            _trigger_graceful_desktop_exit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     reset_daily_counters_if_needed()
     worker.start()
+    wd_task = asyncio.create_task(_desktop_watchdog_loop())
     yield
+    wd_task.cancel()
     await worker.shutdown()
 
 
@@ -155,8 +196,34 @@ class UpdateApplyReq(BaseModel):
 
 # ==================== 1. 概览与全局状态 ====================
 
+@app.get("/api/ping", include_in_schema=False)
+async def api_ping():
+    _touch_ui_heartbeat()
+    return {"ok": True}
+
+
+@app.post("/api/window_closed", include_in_schema=False)
+async def api_window_closed():
+    global _close_timer_task
+    if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR") or _updating_in_progress:
+        return {"ok": True}
+
+    closed_at = time.monotonic()
+
+    async def _delayed_exit():
+        await asyncio.sleep(4.5)
+        if not _updating_in_progress and _last_ui_ping_ts <= closed_at:
+            _trigger_graceful_desktop_exit()
+
+    if _close_timer_task and not _close_timer_task.done():
+        _close_timer_task.cancel()
+    _close_timer_task = asyncio.create_task(_delayed_exit())
+    return {"ok": True}
+
+
 @app.get("/api/overview")
 async def api_overview():
+    _touch_ui_heartbeat()
     reset_daily_counters_if_needed()
     active_prod = get_active_product()
     pid = active_prod.get("id", 1)
@@ -1176,11 +1243,17 @@ async def api_check_update():
 
 @app.post("/api/update/apply")
 async def api_apply_update(req: UpdateApplyReq):
+    global _updating_in_progress
+    _updating_in_progress = True
     ok, msg = await apply_online_update(req.download_zip_url)
     if not ok:
+        _updating_in_progress = False
         raise HTTPException(400, msg)
-    # 延迟 0.6 秒优雅退出当前后端进程，Windows 启动器会自动用新版代码秒级重启后端！
-    import asyncio, os
+    # 不写 .graceful_exit，触发 Windows 启动器自动在 0.3s 内用新版代码秒级重启后端！
+    try:
+        (DATA_DIR / ".graceful_exit").unlink(missing_ok=True)
+    except Exception:
+        pass
     asyncio.get_running_loop().call_later(0.6, lambda: os._exit(0))
     return {"ok": True, "message": msg}
 

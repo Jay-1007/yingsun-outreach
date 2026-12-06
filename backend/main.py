@@ -309,6 +309,298 @@ async def api_overview():
     }
 
 
+def _pct(part: int, whole: int) -> float:
+    return round((part / whole) * 100.0, 1) if whole > 0 else 0.0
+
+
+@app.get("/api/analytics")
+async def api_analytics(days: int = Query(0, ge=0, le=365)):
+    """多维度外贸开发信转化漏斗、送达率、账号健康度与国家/话术对比分析"""
+    reset_daily_counters_if_needed()
+    active_prod = get_active_product()
+    pid = int(active_prod.get("id") or 1)
+    cutoff_str = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") if days > 0 else ""
+
+    with get_conn() as conn:
+        leads = rows_to_list(conn.execute("SELECT * FROM leads WHERE product_id = ?", (pid,)).fetchall())
+        accounts = rows_to_list(conn.execute("SELECT * FROM mail_accounts ORDER BY id ASC").fetchall())
+        bounce_rows = conn.execute("SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'").fetchall()
+        bounce_msg_ids = {int(r["lead_id"]) for r in bounce_rows}
+
+        msg_rows = rows_to_list(
+            conn.execute(
+                """
+                SELECT m.direction, m.intent, m.created_at
+                FROM messages m
+                JOIN leads l ON m.lead_id = l.id
+                WHERE l.product_id = ?
+                """,
+                (pid,),
+            ).fetchall()
+        )
+
+    def _is_sent_lead(row: Dict[str, Any]) -> bool:
+        return bool((row.get("last_sent_at") or "").strip()) or row.get("status") in ("sent_1", "sent_2", "replied")
+
+    def _is_bounced_lead(row: Dict[str, Any]) -> bool:
+        return (int(row["id"]) in bounce_msg_ids) or ("系统退信" in (row.get("grade_reason") or ""))
+
+    def _is_replied_lead(row: Dict[str, Any]) -> bool:
+        return row.get("status") == "replied" or bool((row.get("reply_intent") or "").strip())
+
+    def _is_effective_reply(row: Dict[str, Any]) -> bool:
+        ri = (row.get("reply_intent") or "").lower()
+        if row.get("status") == "blacklisted" or "退订" in ri or "unsubscribe" in ri:
+            return False
+        if "休假" in ri or ri == "ooo":
+            return False
+        return row.get("status") == "replied"
+
+    scoped_created = [r for r in leads if not cutoff_str or (r.get("created_at") or "") >= cutoff_str]
+    scoped_sent = [r for r in leads if _is_sent_lead(r) and (not cutoff_str or (r.get("last_sent_at") or r.get("created_at") or "") >= cutoff_str)]
+
+    total_discovered = len(scoped_created)
+    qualified_ab = sum(1 for r in scoped_created if r.get("grade") in ("A", "B"))
+    queued_ready = sum(1 for r in leads if r.get("status") == "queued")
+    standby_b = sum(1 for r in leads if r.get("status") == "standby_b")
+
+    sent_total = len(scoped_sent)
+    sent_followup_cnt = sum(1 for r in scoped_sent if int(r.get("followup_count") or 0) >= 1 or r.get("status") == "sent_2")
+    bounced_cnt = sum(1 for r in scoped_sent if _is_bounced_lead(r))
+    delivered_cnt = max(0, sent_total - bounced_cnt)
+
+    replied_list = [r for r in scoped_sent if _is_replied_lead(r)]
+    effective_list = [r for r in replied_list if _is_effective_reply(r)]
+    ooo_cnt = sum(1 for r in replied_list if "休假" in (r.get("reply_intent") or "").lower() or (r.get("reply_intent") or "").lower() == "ooo")
+    unsub_cnt = sum(1 for r in replied_list if r.get("status") == "blacklisted" or "退订" in (r.get("reply_intent") or ""))
+
+    reply_from_first = sum(1 for r in effective_list if int(r.get("followup_count") or 0) == 0)
+    reply_from_followup = sum(1 for r in effective_list if int(r.get("followup_count") or 0) >= 1)
+
+    # 1. 按发信账号统计
+    acc_map = {int(a["id"]): a for a in accounts if int(a.get("product_id") or 0) in (0, pid)}
+    acc_stats: Dict[int, Dict[str, Any]] = {}
+    for aid, a in acc_map.items():
+        em = a.get("email") or ""
+        acc_stats[aid] = {
+            "account_id": aid,
+            "email": em,
+            "person": a.get("sender_person_name") or "Jay",
+            "domain": em.split("@")[1] if "@" in em else "",
+            "enabled": int(a.get("enabled") or 0),
+            "sent_today": int(a.get("sent_today") or 0),
+            "daily_limit": int(a.get("daily_limit") or 10),
+            "sent_leads": 0,
+            "bounced": 0,
+            "replied": 0,
+            "effective_replied": 0,
+        }
+
+    for r in scoped_sent:
+        aid = int(r.get("assigned_account_id") or 0)
+        if aid <= 0:
+            continue
+        if aid not in acc_stats:
+            acc_stats[aid] = {
+                "account_id": aid,
+                "email": f"已移除账号 #{aid}",
+                "person": "—",
+                "domain": "",
+                "enabled": 0,
+                "sent_today": 0,
+                "daily_limit": 0,
+                "sent_leads": 0,
+                "bounced": 0,
+                "replied": 0,
+                "effective_replied": 0,
+            }
+        st = acc_stats[aid]
+        st["sent_leads"] += 1
+        if _is_bounced_lead(r):
+            st["bounced"] += 1
+        if _is_replied_lead(r):
+            st["replied"] += 1
+        if _is_effective_reply(r):
+            st["effective_replied"] += 1
+
+    by_account = []
+    for st in acc_stats.values():
+        delivered = max(0, st["sent_leads"] - st["bounced"])
+        st["delivered"] = delivered
+        st["delivery_rate"] = _pct(delivered, st["sent_leads"])
+        st["reply_rate"] = _pct(st["effective_replied"], delivered)
+        by_account.append(st)
+
+    # 2. 按国家统计
+    country_agg: Dict[str, Dict[str, Any]] = {}
+    for r in scoped_created:
+        c_name = (r.get("country") or "未识别国家").strip() or "未识别国家"
+        if c_name not in country_agg:
+            country_agg[c_name] = {
+                "country": c_name,
+                "language": r.get("language") or "",
+                "total_leads": 0,
+                "ab_leads": 0,
+                "sent_leads": 0,
+                "bounced": 0,
+                "replied": 0,
+                "effective_replied": 0,
+            }
+        cs = country_agg[c_name]
+        if not cs["language"] and r.get("language"):
+            cs["language"] = r["language"]
+        cs["total_leads"] += 1
+        if r.get("grade") in ("A", "B"):
+            cs["ab_leads"] += 1
+
+    for r in scoped_sent:
+        c_name = (r.get("country") or "未识别国家").strip() or "未识别国家"
+        if c_name not in country_agg:
+            country_agg[c_name] = {
+                "country": c_name,
+                "language": r.get("language") or "",
+                "total_leads": 0,
+                "ab_leads": 0,
+                "sent_leads": 0,
+                "bounced": 0,
+                "replied": 0,
+                "effective_replied": 0,
+            }
+        cs = country_agg[c_name]
+        cs["sent_leads"] += 1
+        if _is_bounced_lead(r):
+            cs["bounced"] += 1
+        if _is_replied_lead(r):
+            cs["replied"] += 1
+        if _is_effective_reply(r):
+            cs["effective_replied"] += 1
+
+    by_country = []
+    for cs in country_agg.values():
+        delivered = max(0, cs["sent_leads"] - cs["bounced"])
+        cs["reply_rate"] = _pct(cs["effective_replied"], delivered)
+        by_country.append(cs)
+    by_country.sort(key=lambda x: (x["sent_leads"], x["ab_leads"], x["total_leads"]), reverse=True)
+
+    # 3. 按客户等级 & 话术策略对比
+    strategy_defs = [
+        ("direct_pitch", "A级 · 一手采购直推目录"),
+        ("referral_ask", "B级 · 销售/同事 3 句话求引荐"),
+        ("general_route", "公用总机邮箱请求转交"),
+    ]
+    strat_map: Dict[str, Dict[str, Any]] = {
+        k: {
+            "key": k,
+            "label": lbl,
+            "sent_leads": 0,
+            "bounced": 0,
+            "first_replies": 0,
+            "followup_replies": 0,
+            "effective_replied": 0,
+        }
+        for k, lbl in strategy_defs
+    }
+    for r in scoped_sent:
+        ang = r.get("outreach_angle") or "direct_pitch"
+        if ang not in strat_map:
+            ang = "direct_pitch"
+        ss = strat_map[ang]
+        ss["sent_leads"] += 1
+        if _is_bounced_lead(r):
+            ss["bounced"] += 1
+        if _is_effective_reply(r):
+            ss["effective_replied"] += 1
+            if int(r.get("followup_count") or 0) >= 1:
+                ss["followup_replies"] += 1
+            else:
+                ss["first_replies"] += 1
+
+    by_strategy = []
+    for ss in strat_map.values():
+        delivered = max(0, ss["sent_leads"] - ss["bounced"])
+        ss["delivery_rate"] = _pct(delivered, ss["sent_leads"])
+        ss["reply_rate"] = _pct(ss["effective_replied"], delivered)
+        by_strategy.append(ss)
+
+    # 4. 近 14 天每日发信与回信趋势
+    trend_days = []
+    day_buckets: Dict[str, Dict[str, int]] = {}
+    for offset in range(13, -1, -1):
+        d_key = (datetime.now() - timedelta(days=offset)).strftime("%Y-%m-%d")
+        day_buckets[d_key] = {"outbound": 0, "replies": 0, "bounces": 0}
+        trend_days.append(d_key)
+
+    for m in msg_rows:
+        d_key = (m.get("created_at") or "")[:10]
+        if d_key not in day_buckets:
+            continue
+        if m.get("direction") == "outbound":
+            day_buckets[d_key]["outbound"] += 1
+        elif m.get("direction") == "inbound":
+            if (m.get("intent") or "") == "bounce":
+                day_buckets[d_key]["bounces"] += 1
+            else:
+                day_buckets[d_key]["replies"] += 1
+
+    daily_trend = [{"date": d, "label": d[5:], **day_buckets[d]} for d in trend_days]
+
+    # 5. 智能诊断结论
+    delivery_rate = _pct(delivered_cnt, sent_total)
+    effective_reply_rate = _pct(len(effective_list), delivered_cnt)
+    bounce_rate = _pct(bounced_cnt, sent_total)
+
+    diagnosis: List[str] = []
+    if sent_total == 0:
+        diagnosis.append("当前尚未发出第 1 封开发信。请先在【系统设置】添加/测试邮箱，并打开左下角「自动运行」开关开始首轮测试。")
+    elif sent_total < 30:
+        diagnosis.append(f"当前累计仅向 {sent_total} 家客户发信，样本量还小，建议至少稳定跑满 100~200 封后再对比回信率更客观。")
+    else:
+        if effective_reply_rate >= 3.0:
+            diagnosis.append(f"有效回复率达 {effective_reply_rate}%（高于外贸冷邮件 1%~2% 行业均值），当前选词、分级与母语话术整体很健康。")
+        elif effective_reply_rate >= 1.0:
+            diagnosis.append(f"有效回复率为 {effective_reply_rate}%（处于正常区间）。可重点看下方哪个国家或话术模板回信更高，把日额度倾斜过去。")
+        else:
+            diagnosis.append(f"当前已发 {sent_total} 家，有效回复率 {effective_reply_rate}% 偏低：建议先自查阿里企业邮箱后台 SPF/DKIM 是否全绿，并给自己注册的 Gmail/Outlook 试发一封确认未进垃圾箱。")
+
+    if sent_total >= 10:
+        if bounce_rate >= 8.0:
+            diagnosis.append(f"⚠️ 系统退信率偏高（{bounce_rate}%），说明近期线索中存在无效邮箱或域名拦截，建议检查老海关表格数据质量或降低单号日发上限。")
+        else:
+            diagnosis.append(f"送达表现良好（真实送达率 {delivery_rate}%，退信 {bounced_cnt} 家），新域预热状态正常。")
+
+    if sent_followup_cnt > 0:
+        diagnosis.append(f"第 1 封直接带来 {reply_from_first} 家意向，5 天后第 2 封自动跟进又额外追回 {reply_from_followup} 家客户。")
+
+    return {
+        "product_name": active_prod.get("name") or "塑料家居",
+        "days": days,
+        "summary": {
+            "total_discovered": total_discovered,
+            "qualified_ab": qualified_ab,
+            "queued_ready": queued_ready,
+            "standby_b": standby_b,
+            "sent_total": sent_total,
+            "sent_followup": sent_followup_cnt,
+            "bounced": bounced_cnt,
+            "delivered": delivered_cnt,
+            "delivery_rate": delivery_rate,
+            "bounce_rate": bounce_rate,
+            "total_replied": len(replied_list),
+            "effective_replied": len(effective_list),
+            "effective_reply_rate": effective_reply_rate,
+            "ooo_cnt": ooo_cnt,
+            "unsub_cnt": unsub_cnt,
+            "reply_from_first": reply_from_first,
+            "reply_from_followup": reply_from_followup,
+        },
+        "by_account": by_account,
+        "by_country": by_country,
+        "by_strategy": by_strategy,
+        "daily_trend": daily_trend,
+        "diagnosis": diagnosis,
+    }
+
+
 @app.post("/api/autopilot/toggle")
 async def api_toggle_autopilot(req: AutopilotToggleReq):
     update_settings({"autopilot_enabled": "1" if req.enabled else "0"})

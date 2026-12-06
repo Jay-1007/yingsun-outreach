@@ -469,6 +469,9 @@
             <span class="nav-left"><span>✉️</span><span>客户回信</span></span>
             <span id="navReplyCount" class="badge">0</span>
           </button>
+          <button class="nav-btn" data-nav="analytics" onclick="switchPage('analytics')">
+            <span class="nav-left"><span>📈</span><span>数据看板</span></span>
+          </button>
           <button class="nav-btn" data-nav="settings" onclick="switchPage('settings')">
             <span class="nav-left"><span>⚙️</span><span>系统设置</span></span>
           </button>
@@ -660,7 +663,134 @@
         </div>
       </section>
 
-      <!-- ==================== 5. 系统设置 ==================== -->
+      <!-- ==================== 5. 转化与送达数据看板 ==================== -->
+      <section id="page-analytics" class="page-view">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+          <div>
+            <div style="font-size:15px; font-weight:700;">发信送达率与客户转化复盘看板</div>
+            <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+              无需发送冒犯买家的已读回执，实时追踪真实送达、退信拦截、第1封/第2封追发贡献与各账号/国家回复率
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="anRange-0" class="btn btn-primary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(0)">全部累计</button>
+            <button id="anRange-7" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(7)">近 7 天</button>
+            <button id="anRange-30" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(30)">近 30 天</button>
+            <button class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(currentAnalyticsDays)">刷新数据</button>
+          </div>
+        </div>
+
+        <!-- 顶部核心漏斗 5 卡片 -->
+        <div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:11px; margin-bottom:14px;">
+          <div class="stat-box">
+            <div class="stat-label">已筛精准买家 (A/B级)</div>
+            <div id="anQualified" class="stat-num">0</div>
+            <div id="anDiscoveredSub" class="stat-sub">累计搜得线索 0 家</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">已发出开发信客户</div>
+            <div id="anSentTotal" class="stat-num" style="color:var(--primary);">0</div>
+            <div id="anSentSub" class="stat-sub">排队待发 0 · 已追第2封 0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">真实送达率（扣退信）</div>
+            <div id="anDeliveryRate" class="stat-num" style="color:var(--success);">0%</div>
+            <div id="anDeliverySub" class="stat-sub">有效送达 0 · 退信 0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">有效意向回复率</div>
+            <div id="anReplyRate" class="stat-num" style="color:var(--primary);">0%</div>
+            <div id="anReplySub" class="stat-sub">总回信 0 · 退订 0 · 休假 0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">第1封 vs 5天第2封</div>
+            <div id="anFollowCompare" class="stat-num">0 / 0</div>
+            <div class="stat-sub">首封回信 / 自动跟进追回</div>
+          </div>
+        </div>
+
+        <!-- 智能诊断提示卡片 -->
+        <div class="card" style="background:var(--primary-soft); border-color:#bfdbfe; margin-bottom:14px; padding:13px 16px;">
+          <div style="font-weight:700; font-size:13px; color:var(--primary); margin-bottom:6px;">🔎 当前投递健康度与转化诊断</div>
+          <div id="anDiagnosisList" style="display:flex; flex-direction:column; gap:4px; font-size:12.5px; color:#1e3a8a; line-height:1.55;"></div>
+        </div>
+
+        <!-- 近 14 天每日趋势 -->
+        <div class="card" style="margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <strong style="font-size:13.5px;">近 14 天每日发信与回信趋势</strong>
+            <div style="display:flex; gap:12px; font-size:11.5px; color:var(--muted);">
+              <span><span style="display:inline-block; width:10px; height:10px; background:var(--primary); border-radius:2px; margin-right:4px;"></span>当日发出邮件</span>
+              <span><span style="display:inline-block; width:10px; height:10px; background:var(--success); border-radius:2px; margin-right:4px;"></span>客户回信</span>
+              <span><span style="display:inline-block; width:10px; height:10px; background:var(--danger); border-radius:2px; margin-right:4px;"></span>系统退信</span>
+            </div>
+          </div>
+          <div id="anTrendChart" style="display:grid; grid-template-columns:repeat(14, 1fr); gap:6px; align-items:end; height:128px; padding:12px 6px 4px; background:#f8fafc; border-radius:10px; border:1px solid var(--border-soft);"></div>
+        </div>
+
+        <!-- 两栏：账号表现 & 话术策略对比 -->
+        <div style="display:grid; grid-template-columns:1.25fr 1fr; gap:14px; margin-bottom:14px;">
+          <div class="table-wrap">
+            <div style="padding:11px 14px; border-bottom:1px solid var(--border); font-weight:700; font-size:13px;">
+              各发信邮箱表现对比（看哪个号/域名更稳）
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>发信账号 (落款人)</th>
+                  <th>今日/上限</th>
+                  <th>已发客户</th>
+                  <th>退信</th>
+                  <th>送达率</th>
+                  <th>有效回信</th>
+                </tr>
+              </thead>
+              <tbody id="anAccountBody"></tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap">
+            <div style="padding:11px 14px; border-bottom:1px solid var(--border); font-weight:700; font-size:13px;">
+              A/B 级话术策略效果对比
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>策略与话术</th>
+                  <th>已发</th>
+                  <th>首封回 / 追回</th>
+                  <th>回复率</th>
+                </tr>
+              </thead>
+              <tbody id="anStrategyBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 全宽：各国家转化明细 -->
+        <div class="table-wrap">
+          <div style="padding:11px 14px; border-bottom:1px solid var(--border); font-weight:700; font-size:13px;">
+            各开发国家 / 语种转化明细（看哪国市场反馈最快）
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>目标国家</th>
+                <th>母语语种</th>
+                <th>搜到线索</th>
+                <th>精准 A/B 级</th>
+                <th>已发客户</th>
+                <th>系统退信</th>
+                <th>有效回信</th>
+                <th>有效回复率</th>
+              </tr>
+            </thead>
+            <tbody id="anCountryBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== 6. 系统设置 ==================== -->
       <section id="page-settings" class="page-view">
         <div class="settings-grid">
           <!-- 左栏：多邮箱池 -->
@@ -759,12 +889,14 @@
     let editingNewProduct = false;
     let pendingUpdateUrl = '';
     let pendingUpdateIsDemo = false;
+    let currentAnalyticsDays = 0;
 
     const pageTitles = {
       home: '开始拓客',
       customs: '海关数据拓客',
       customers: '客户管理',
       inbox: '客户回信',
+      analytics: '数据看板',
       settings: '系统设置'
     };
 
@@ -813,6 +945,7 @@
       if (pageId === 'customs') loadCustomsData();
       if (pageId === 'customers') loadLeadsList();
       if (pageId === 'inbox') loadInboxThreads();
+      if (pageId === 'analytics') loadAnalytics(currentAnalyticsDays);
       if (pageId === 'settings') loadSettingsForm();
     }
 
@@ -1685,6 +1818,111 @@
       } catch (e) {
         showToast(e.message, true);
       }
+    }
+
+    // ==================== 转化与送达数据看板 ====================
+    async function loadAnalytics(days = 0) {
+      currentAnalyticsDays = days;
+      [0, 7, 30].forEach(d => {
+        const btn = document.getElementById('anRange-' + d);
+        if (btn) btn.className = 'btn ' + (d === days ? 'btn-primary' : 'btn-secondary');
+      });
+      try {
+        const data = await apiJson(`/api/analytics?days=${days}`);
+        renderAnalytics(data);
+      } catch (e) {
+        showToast('加载数据看板失败: ' + e.message, true);
+      }
+    }
+
+    function renderAnalytics(data) {
+      const s = data.summary || {};
+      document.getElementById('anQualified').textContent = s.qualified_ab || 0;
+      document.getElementById('anDiscoveredSub').textContent = `累计搜得线索 ${s.total_discovered || 0} 家`;
+
+      document.getElementById('anSentTotal').textContent = s.sent_total || 0;
+      document.getElementById('anSentSub').textContent = `排队待发 ${s.queued_ready || 0} · 已追第2封 ${s.sent_followup || 0}`;
+
+      const delEl = document.getElementById('anDeliveryRate');
+      delEl.textContent = (s.sent_total > 0 ? s.delivery_rate : 0) + '%';
+      delEl.style.color = (s.bounce_rate || 0) >= 8 ? 'var(--danger)' : 'var(--success)';
+      document.getElementById('anDeliverySub').textContent = `有效送达 ${s.delivered || 0} · 退信 ${s.bounced || 0}`;
+
+      document.getElementById('anReplyRate').textContent = (s.delivered > 0 ? s.effective_reply_rate : 0) + '%';
+      document.getElementById('anReplySub').textContent = `意向 ${s.effective_replied || 0} · 退订 ${s.unsub_cnt || 0} · 休假 ${s.ooo_cnt || 0}`;
+
+      document.getElementById('anFollowCompare').textContent = `${s.reply_from_first || 0} / ${s.reply_from_followup || 0}`;
+
+      const diagBox = document.getElementById('anDiagnosisList');
+      diagBox.innerHTML = (data.diagnosis || []).map(txt => `<div>• ${escapeHtml(txt)}</div>`).join('');
+
+      // 渲染 14 天趋势柱状图
+      const trend = data.daily_trend || [];
+      const maxVal = Math.max(1, ...trend.map(t => Math.max(t.outbound || 0, t.replies || 0, t.bounces || 0)));
+      const chartBox = document.getElementById('anTrendChart');
+      chartBox.innerHTML = trend.map(t => {
+        const hOut = t.outbound > 0 ? Math.max(8, Math.round((t.outbound / maxVal) * 76)) : 2;
+        const hRep = t.replies > 0 ? Math.max(8, Math.round((t.replies / maxVal) * 76)) : 0;
+        const hBnc = t.bounces > 0 ? Math.max(6, Math.round((t.bounces / maxVal) * 76)) : 0;
+        const titleTip = `${t.date}：发信 ${t.outbound} 封，回信 ${t.replies} 封，退信 ${t.bounces} 封`;
+        return `
+          <div title="${escapeHtml(titleTip)}" style="display:flex; flex-direction:column; align-items:center; justify-content:flex-end; height:100%; gap:4px;">
+            <div style="font-size:10px; color:var(--muted); line-height:1;">${t.outbound > 0 ? t.outbound : ''}</div>
+            <div style="display:flex; align-items:flex-end; gap:2px; height:80px;">
+              <div style="width:9px; height:${hOut}px; background:${t.outbound > 0 ? 'var(--primary)' : '#e2e8f0'}; border-radius:3px 3px 0 0;"></div>
+              ${hRep > 0 ? `<div style="width:7px; height:${hRep}px; background:var(--success); border-radius:3px 3px 0 0;"></div>` : ''}
+              ${hBnc > 0 ? `<div style="width:7px; height:${hBnc}px; background:var(--danger); border-radius:3px 3px 0 0;"></div>` : ''}
+            </div>
+            <div style="font-size:10px; color:var(--muted);">${escapeHtml(t.label)}</div>
+          </div>
+        `;
+      }).join('');
+
+      // 渲染账号表
+      const accs = data.by_account || [];
+      document.getElementById('anAccountBody').innerHTML = accs.length === 0
+        ? `<tr><td colspan="6" style="text-align:center; color:var(--muted); padding:20px;">暂未添加发信邮箱账号</td></tr>`
+        : accs.map(a => `
+          <tr>
+            <td>
+              <div style="font-family:monospace; font-weight:600;">${a.enabled ? '🟢' : '⏸️'} ${escapeHtml(a.email)}</div>
+              <div style="font-size:11px; color:var(--muted);">落款：${escapeHtml(a.person)}${a.domain ? ' · ' + escapeHtml(a.domain) : ''}</div>
+            </td>
+            <td>${a.sent_today} / ${a.daily_limit}</td>
+            <td><strong>${a.sent_leads}</strong></td>
+            <td style="color:${a.bounced > 0 ? 'var(--danger)' : 'var(--muted)'};">${a.bounced}</td>
+            <td><span class="pill ${a.delivery_rate >= 92 || a.sent_leads === 0 ? 'pill-green' : 'pill-amber'}">${a.sent_leads > 0 ? a.delivery_rate + '%' : '—'}</span></td>
+            <td><strong>${a.effective_replied}</strong> <span style="color:var(--muted); font-size:11px;">(${a.delivered > 0 ? a.reply_rate + '%' : '—'})</span></td>
+          </tr>
+        `).join('');
+
+      // 渲染话术策略对比表
+      const strats = data.by_strategy || [];
+      document.getElementById('anStrategyBody').innerHTML = strats.map(st => `
+        <tr>
+          <td style="font-weight:600;">${escapeHtml(st.label)}</td>
+          <td>${st.sent_leads}</td>
+          <td>${st.first_replies} / ${st.followup_replies}</td>
+          <td><span class="pill pill-blue">${(st.sent_leads - st.bounced) > 0 ? st.reply_rate + '%' : '—'}</span></td>
+        </tr>
+      `).join('');
+
+      // 渲染国家转化明细表
+      const countries = data.by_country || [];
+      document.getElementById('anCountryBody').innerHTML = countries.length === 0
+        ? `<tr><td colspan="8" style="text-align:center; color:var(--muted); padding:20px;">暂无开发国家线索记录</td></tr>`
+        : countries.map(c => `
+          <tr>
+            <td style="font-weight:600;">${escapeHtml(c.country)}</td>
+            <td style="color:var(--muted);">${escapeHtml(c.language || '—')}</td>
+            <td>${c.total_leads}</td>
+            <td>${c.ab_leads}</td>
+            <td><strong>${c.sent_leads}</strong></td>
+            <td style="color:${c.bounced > 0 ? 'var(--danger)' : 'var(--muted)'};">${c.bounced}</td>
+            <td><strong>${c.effective_replied}</strong></td>
+            <td><span class="pill ${c.effective_replied > 0 ? 'pill-green' : 'pill-blue'}">${(c.sent_leads - c.bounced) > 0 ? c.reply_rate + '%' : '—'}</span></td>
+          </tr>
+        `).join('');
     }
 
     async function testMailAcc(id) {

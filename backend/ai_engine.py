@@ -308,8 +308,8 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 1. 语言选择：必须根据该客户所在国家使用地道自然的当地商务母语（如巴西必须用纯正巴西葡萄牙语 Português do Brasil，墨西哥/智利/西班牙用西班牙语，德国用德语，波兰用波兰语，美英用英语等）。
 2. 第1封纯文本防进垃圾箱，正文不要带 http:// 网址链接；末尾落款请使用上方提供的落款模板，保留 `{{SENDER_NAME}}` 和 `{{SENDER_TITLE}}` 占位符不要擅自替换成别人名字！
 3. 策略指令：{role_instruction}
-4. 在落款后用当地语言附半句极简礼貌免打扰说明。
-5. 同步生成 5 天未回时的第 2 封同线程简短当地母语跟进信（35~55词，同样保留 `{{SENDER_NAME}}` 占位符）。
+4. 【第1封严禁群发感】：第1封开发信（body_foreign 和 body_cn）只到落款结束为止，**绝对不要附带**“如不希望再收到此类邮件/退订/不再打扰”之类生硬客套免责声明，保持像真人业务员 1 对 1 手写发送的自然商务语气！
+5. 同步生成 5 天未回时的第 2 封同线程简短当地母语跟进信（35~55词，同样保留 `{{SENDER_NAME}}` 占位符）；**仅在这第 2 封的落款后**，用当地自然口语附上一句温和体贴的人话版收尾（例如意为“若贵司目前暂无此类采购需求，只需顺手回复告知，后续便不多打扰了”），切忌使用冰冷的群发退订模板语。
 
 请严格返回以下 JSON：
 {{
@@ -320,11 +320,11 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
   "grade_reason": "用一两句通俗中文说明这家公司主营什么、为什么评为该等级",
   "outreach_angle": "direct_pitch 或 referral_ask 或 general_route",
   "subject": "当地母语邮件标题",
-  "body_foreign": "发给客户的完整当地母语邮件正文（末尾含 {{SENDER_NAME}} 占位符落款）",
+  "body_foreign": "发给客户的完整当地母语第1封邮件正文（末尾含 {{SENDER_NAME}} 占位符落款，不含退订/免打扰声明）",
   "subject_cn": "邮件标题的中文翻译",
-  "body_cn": "邮件正文的中文对照翻译",
-  "followup_body_foreign": "5天未回时的第2封简短母语跟进正文",
-  "followup_body_cn": "第2封跟进正文的中文翻译"
+  "body_cn": "第1封邮件正文的中文对照翻译（不含退订/免打扰声明）",
+  "followup_body_foreign": "5天未回时的第2封简短母语跟进正文（落款后附温和自然人话版不打扰收尾）",
+  "followup_body_cn": "第2封跟进正文的中文翻译（含末尾温和人话版不打扰收尾）"
 }}"""
 
     return await call_gemini_json(prompt, temperature=0.4)

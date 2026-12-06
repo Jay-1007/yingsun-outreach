@@ -1,15 +1,16 @@
 {
-  "version": "1.3.7",
+  "version": "1.3.8",
   "platform": "windows-x64",
   "build_date": "2026-12-06",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "本地 0 成本自动拦截全球各国政府与学校域名 (.gov.br / .gob.mx / .gouv.fr / .edu 等)，彻底省去无效抓取与 AI 背调耗时"
+    "第1封开发信彻底去掉群发感退订尾巴，保持一对一真人手写体感",
+    "仅在第2封5天跟进结尾附温和人话版不打扰收尾"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "f3d590d0524018531ee71bd11b36517cefa5b4323b5dc66cb59d1feb879193f7",
+    "backend/ai_engine.py": "7e244411ed284c6c1aa5d400dad55ed7970f6102d0a4670cf7b37a18b196f5db",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",

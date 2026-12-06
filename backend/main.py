@@ -1180,8 +1180,10 @@ async def api_translate_reply(lead_id: int, req: TranslateReq):
         lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
         if not lead:
             raise HTTPException(404, "客户不存在")
-        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or get_active_product()
+        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone())
         acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (lead.get("assigned_account_id") or 0,)).fetchone())
+    if not prod:
+        prod = get_active_product()
     person_name = (acc.get("sender_person_name") if acc else None) or "Jay"
     try:
         res = await translate_chinese_to_customer_lang(req.chinese_text.strip(), lead, prod, sender_person_name=person_name)

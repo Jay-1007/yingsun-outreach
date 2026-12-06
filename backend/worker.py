@@ -92,13 +92,13 @@ class AutopilotWorker:
             self._caffeinate_proc = None
 
     def start(self) -> None:
+        requeued_cnt = 0
         with get_conn() as conn:
             conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
             # 自动回炉修复待发队列里此前被抓进来的招聘/法务隐私邮箱 (如 vagas@ / lgpd@ / rh@)
             pending_rows = conn.execute(
                 "SELECT id, company_name, email FROM leads WHERE status IN ('queued', 'standby_b') AND email != ''"
             ).fetchall()
-            requeued_cnt = 0
             for pr in pending_rows:
                 if is_invalid_email_address(pr["email"]):
                     conn.execute(
@@ -106,8 +106,8 @@ class AutopilotWorker:
                         (pr["id"],),
                     )
                     requeued_cnt += 1
-            if requeued_cnt > 0:
-                add_log("队列净化", f"已自动拦截 {requeued_cnt} 家招聘/法务邮箱(vagas/lgpd)，重新为您深挖真实业务与采购邮箱", "info")
+        if requeued_cnt > 0:
+            add_log("队列净化", f"已自动拦截 {requeued_cnt} 家招聘/法务邮箱(vagas/lgpd)，重新为您深挖真实业务与采购邮箱", "info")
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())
@@ -789,6 +789,9 @@ class AutopilotWorker:
                 if not from_em:
                     continue
 
+                pending_logs: list = []
+                lead_row = None
+                is_bounce_mail = False
                 with get_conn() as conn:
                     if msg_id_hdr:
                         exists = conn.execute(
@@ -799,6 +802,7 @@ class AutopilotWorker:
 
                     # 自动识别系统退信通知 (Mailer-Daemon / Postmaster) 并剔除无效死信客户！
                     if any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@")) or "delivery status notification" in (item.get("subject") or "").lower():
+                        is_bounce_mail = True
                         import re as _re
                         bounced_addrs = set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}", item.get("body") or ""))
                         for b_addr in bounced_addrs:
@@ -816,20 +820,22 @@ class AutopilotWorker:
                                         "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, 'bounce', 'bounce', ?, ?)",
                                         (b_lead["id"], acc["id"], from_em, acc["email"], item.get("subject", ""), msg_id_hdr, now_str()),
                                     )
-                                add_log("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn")
-                        continue
+                                pending_logs.append(("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn"))
 
-                    # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
-                    lead_row = conn.execute(
-                        "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)
-                    ).fetchone()
-                    if not lead_row and from_dom and from_dom not in ("gmail.com", "yahoo.com", "hotmail.com", "outlook.com"):
+                    if not is_bounce_mail:
+                        # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
                         lead_row = conn.execute(
-                            "SELECT * FROM leads WHERE lower(domain) = ? AND status IN ('sent_1', 'sent_2', 'replied') ORDER BY id DESC LIMIT 1",
-                            (from_dom,),
+                            "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)
                         ).fetchone()
+                        if not lead_row and from_dom and from_dom not in ("gmail.com", "yahoo.com", "hotmail.com", "outlook.com"):
+                            lead_row = conn.execute(
+                                "SELECT * FROM leads WHERE lower(domain) = ? AND status IN ('sent_1', 'sent_2', 'replied') ORDER BY id DESC LIMIT 1",
+                                (from_dom,),
+                            ).fetchone()
 
-                if not lead_row:
+                for tag_s, msg_s, lvl_s in pending_logs:
+                    add_log(tag_s, msg_s, lvl_s)
+                if is_bounce_mail or not lead_row:
                     continue
 
                 lead = row_to_dict(lead_row)
@@ -872,7 +878,6 @@ class AutopilotWorker:
                             "UPDATE leads SET status = 'blacklisted', next_action_at = '', reply_intent = '客户要求退订' WHERE id = ?",
                             (lead["id"],),
                         )
-                        add_log("退订拦截", f"客户 {lead['company_name']} 回复退订/不需要，已自动永久拉黑停发", "warn")
                     elif intent == "ooo":
                         # 休假自动回复：顺延跟进时间 5 天，不打扰人工
                         delay_dt = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
@@ -897,7 +902,9 @@ class AutopilotWorker:
                         )
                         new_replies += 1
 
-                if intent in ("interested", "referral"):
+                if intent == "unsubscribe":
+                    add_log("退订拦截", f"客户 {lead['company_name']} 回复退订/不需要，已自动永久拉黑停发", "warn")
+                elif intent in ("interested", "referral"):
                     add_log(
                         "收到回信",
                         f"客户 {lead['company_name']} ({lead['country']}) 已回信【{summary_tag}】！已停止自动跟进并转人工",

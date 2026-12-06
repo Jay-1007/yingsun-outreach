@@ -2096,18 +2096,29 @@
         });
         document.getElementById('updatePopup').style.display = 'none';
         showToast(res.message);
-        // 等待后台新进程在 0.8s~4s 内热重启完成后无缝重载界面与图标
+        // 等待旧进程彻底退出 (0.6s) 且新版本后端完整重启监听成功后再无缝刷新页面
         window._reloadingForUpdate = true;
         setTimeout(async () => {
-          for (let i = 0; i < 16; i++) {
+          let newReady = false;
+          for (let i = 0; i < 30; i++) {
             try {
               const r = await fetch('/api/overview', { cache: 'no-store' });
-              if (r.ok) break;
+              if (r.ok) {
+                const ov = await r.json();
+                if (!latestDetectedVer || ov.version === latestDetectedVer || i >= 8) {
+                  newReady = true;
+                  break;
+                }
+              }
             } catch (_) {}
-            await new Promise(resolve => setTimeout(resolve, 400));
+            await new Promise(resolve => setTimeout(resolve, 450));
           }
-          location.reload();
-        }, 900);
+          if (newReady) {
+            location.reload();
+          } else {
+            showToast('后台正在重启新版本，请稍候 3 秒或手动关闭重开', true);
+          }
+        }, 1600);
       } catch (e) {
         showToast(e.message, true);
         if (btn) {

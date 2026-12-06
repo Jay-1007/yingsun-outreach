@@ -93,6 +93,7 @@ class AutopilotWorker:
 
     def start(self) -> None:
         requeued_cnt = 0
+        gov_cleaned = 0
         with get_conn() as conn:
             conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
             # 自动回炉修复待发队列里此前被抓进来的招聘/法务隐私邮箱 (如 vagas@ / lgpd@ / rh@)
@@ -106,8 +107,21 @@ class AutopilotWorker:
                         (pr["id"],),
                     )
                     requeued_cnt += 1
+            # 0 成本顺手淘汰队列中尚未送检的各国政府/学校网站 (.gov.br / .gob.mx 等)
+            ungraded_rows = conn.execute(
+                "SELECT id, domain FROM leads WHERE status IN ('discovered', 'scraped', 'customs_need_web') AND domain != ''"
+            ).fetchall()
+            for ur in ungraded_rows:
+                if is_blocked_platform(ur["domain"]):
+                    conn.execute(
+                        "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = '本地0成本拦截：政府/教育机构域名 (.gov/.gob/.edu)' WHERE id = ?",
+                        (ur["id"],),
+                    )
+                    gov_cleaned += 1
         if requeued_cnt > 0:
             add_log("队列净化", f"已自动拦截 {requeued_cnt} 家招聘/法务邮箱(vagas/lgpd)，重新为您深挖真实业务与采购邮箱", "info")
+        if gov_cleaned > 0:
+            add_log("政府拦截", f"本地0成本自动清除了 {gov_cleaned} 个政府/教育站点(.gov/.gob)，不消耗 AI 额度", "info")
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())

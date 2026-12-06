@@ -117,7 +117,10 @@ def is_blocked_platform(url_or_domain: str) -> bool:
     for blocked in PLATFORM_BLOCKLIST:
         if dom == blocked or dom.endswith("." + blocked):
             return True
-    if dom.endswith(".cn") or dom.endswith(".gov") or dom.endswith(".edu"):
+    if dom.endswith(".cn"):
+        return True
+    # 拦截全球带国家后缀的政府、教育、军方及市政机构站点 (如 .gov.br / .pr.gov.br / .gob.mx / .gouv.fr / .edu.pl / .ac.uk)
+    if re.search(r"\.(?:gov|gob|gouv|edu|mil)(?:\.|$)", dom) or re.search(r"\.ac\.[a-z]{2}$", dom):
         return True
     return False
 

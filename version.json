@@ -1,11 +1,11 @@
 {
-  "version": "1.3.6",
+  "version": "1.3.7",
   "platform": "windows-x64",
   "build_date": "2026-12-06",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增「发件记录」独立页面：支持按各个发信邮箱单独筛选，完整回溯每一封发出时间、收件人及最终替换好姓名与域名的发信原文"
+    "本地 0 成本自动拦截全球各国政府与学校域名 (.gov.br / .gob.mx / .gouv.fr / .edu 等)，彻底省去无效抓取与 AI 背调耗时"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -16,9 +16,9 @@
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
     "backend/mailer.py": "fab85d6ca71e39aa32646fd24372444706a5fe91c07a006f77db6e02e105d9b3",
     "backend/main.py": "18834add7be16d7b72e882d6d4a04fa2d944281f861b6e6aae7134876d9c0e91",
-    "backend/scraper.py": "6e21d7445eec4c6e5fbe06eb958c325c03dcfda880ee9da8be1bc8ee9c258e3c",
+    "backend/scraper.py": "c338e6441ece5faf3e40197581b7c79196b271122501ae9f82f58f52c08b8037",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "916898f1ec46f377109fd22945960d4770ec732014490cf68c7d63f4edd988f8",
+    "backend/worker.py": "355a7cd0dbba1783261beb6f0358bc90c1c7d32a9e16c596cebca343b84259cd",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "3dc8a21817390d24943072148dd3f55666334d835725ba70915884d8d2ebb93f"

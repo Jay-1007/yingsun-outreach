@@ -465,6 +465,10 @@
             <span class="nav-left"><span>🗂️</span><span>客户管理</span></span>
             <span id="navLeadCount" class="badge">0</span>
           </button>
+          <button class="nav-btn" data-nav="sent" onclick="switchPage('sent')">
+            <span class="nav-left"><span>📤</span><span>发件记录</span></span>
+            <span id="navSentCount" class="badge">0</span>
+          </button>
           <button class="nav-btn" data-nav="inbox" onclick="switchPage('inbox')">
             <span class="nav-left"><span>✉️</span><span>客户回信</span></span>
             <span id="navReplyCount" class="badge">0</span>
@@ -646,7 +650,27 @@
         </div>
       </section>
 
-      <!-- ==================== 4. 客户回信（人工介入台） ==================== -->
+      <!-- ==================== 4. 发件记录（按邮箱查看发出内容明细） ==================== -->
+      <section id="page-sent" class="page-split">
+        <div class="split-left" style="width:390px;">
+          <div style="padding:12px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <select id="sentAccountFilter" class="select" onchange="loadSentLogs()" style="padding:6px 9px; font-size:12px; flex:1;">
+                <option value="0">全部发信邮箱</option>
+              </select>
+              <button class="btn btn-secondary" style="padding:6px 10px; font-size:12px; white-space:nowrap;" onclick="loadSentLogs()">刷新</button>
+            </div>
+            <input id="sentSearchInput" class="input" placeholder="搜索发件邮箱、客户公司、收件人或标题..." oninput="loadSentLogs()" style="padding:6px 10px; font-size:12px;" />
+          </div>
+          <div id="sentListScroll" class="list-scroll"></div>
+        </div>
+
+        <div id="sentDetailPane" class="split-right">
+          <div style="color:var(--muted); padding:40px; text-align:center;">在左侧选择任意一条发信记录，查看由哪个子邮箱发出、精确时间、实际发送正文与中文对照</div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. 客户回信（人工介入台） ==================== -->
       <section id="page-inbox" class="page-split">
         <div class="split-left" style="width:330px;">
           <div style="padding:12px 14px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
@@ -900,6 +924,7 @@
     let currentSearchMode = 'google_web';
     let currentLeadGrade = 'A';
     let selectedLeadId = null;
+    let selectedSentId = null;
     let selectedInboxLeadId = null;
     let cachedOverview = null;
     let editingNewProduct = false;
@@ -911,6 +936,7 @@
       home: '开始拓客',
       customs: '海关数据拓客',
       customers: '客户管理',
+      sent: '发件记录',
       inbox: '客户回信',
       analytics: '数据看板',
       settings: '系统设置'
@@ -960,6 +986,7 @@
 
       if (pageId === 'customs') loadCustomsData();
       if (pageId === 'customers') loadLeadsList();
+      if (pageId === 'sent') loadSentLogs();
       if (pageId === 'inbox') loadInboxThreads();
       if (pageId === 'analytics') loadAnalytics(currentAnalyticsDays);
       if (pageId === 'settings') loadSettingsForm();
@@ -1021,6 +1048,7 @@
         document.getElementById('stReplies').textContent = data.stats.replied_total;
 
         document.getElementById('navLeadCount').textContent = data.stats.grade_ab;
+        document.getElementById('navSentCount').textContent = data.stats.sent_logs_total || 0;
         const repBadge = document.getElementById('navReplyCount');
         repBadge.textContent = data.stats.unread_replies > 0 ? `${data.stats.unread_replies} 新` : data.stats.replied_total;
         repBadge.className = 'badge' + (data.stats.unread_replies > 0 ? ' unread' : '');
@@ -1446,6 +1474,107 @@
           btn.textContent = '立即发送此封';
         }
       }
+    }
+
+    // ==================== 发件记录流水查看 ====================
+    async function loadSentLogs() {
+      const selEl = document.getElementById('sentAccountFilter');
+      const accId = (selEl && selEl.value) || '0';
+      const q = (document.getElementById('sentSearchInput') && document.getElementById('sentSearchInput').value.trim()) || '';
+      try {
+        const data = await apiJson(`/api/sent_logs?account_id=${encodeURIComponent(accId)}&q=${encodeURIComponent(q)}`);
+        if (selEl && data.accounts) {
+          const curVal = selEl.value;
+          selEl.innerHTML = `<option value="0">全部发信邮箱</option>` + data.accounts.map(a =>
+            `<option value="${a.id}" ${String(a.id) === String(curVal) ? 'selected' : ''}>${escapeHtml(a.email)} (${escapeHtml(a.sender_person_name || 'Jay')})</option>`
+          ).join('');
+        }
+        const recs = data.records || [];
+        window._sentRecords = recs;
+        const box = document.getElementById('sentListScroll');
+        if (recs.length === 0) {
+          box.innerHTML = `<div style="padding:36px 16px; text-align:center; color:var(--muted);">暂无发件记录</div>`;
+          document.getElementById('sentDetailPane').innerHTML = `<div style="color:var(--muted); padding:40px; text-align:center;">暂无已发出记录（到客户当地 09:00 后将自动按队列错峰发送并记录在这里）</div>`;
+          return;
+        }
+        box.innerHTML = recs.map(r => {
+          const isFollow = (r.subject || '').toLowerCase().startsWith('re:') && r.lead_status === 'sent_2';
+          let stBadge = `<span class="pill pill-blue">${statusLabelMap[r.lead_status] || r.lead_status}</span>`;
+          if (r.lead_status === 'replied') stBadge = `<span class="pill pill-green">已回信</span>`;
+          else if (r.lead_status === 'filtered') stBadge = `<span class="pill pill-amber">退信/剔除</span>`;
+          else if (isFollow) stBadge = `<span class="pill pill-blue">第2封跟进</span>`;
+          return `<div class="list-item ${r.id === selectedSentId ? 'active' : ''}" onclick="selectSentRecord(${r.id})">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.company_name)}</strong>
+              ${stBadge}
+            </div>
+            <div style="font-size:11.5px; color:var(--primary); font-family:monospace; margin-top:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              📤 ${escapeHtml(r.sender)} → ${escapeHtml(r.recipient)}
+            </div>
+            <div style="display:flex; justify-content:space-between; margin-top:5px; font-size:11px; color:var(--muted);">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px;">${escapeHtml(r.subject)}</span>
+              <span>${escapeHtml((r.created_at || '').slice(5, 16))}</span>
+            </div>
+          </div>`;
+        }).join('');
+
+        if (selectedSentId) {
+          const found = recs.find(x => x.id === selectedSentId);
+          if (found) renderSentDetail(found);
+          else selectSentRecord(recs[0].id);
+        } else {
+          selectSentRecord(recs[0].id);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function selectSentRecord(msgId) {
+      selectedSentId = msgId;
+      const found = (window._sentRecords || []).find(x => x.id === msgId);
+      if (found) renderSentDetail(found);
+      document.querySelectorAll('#sentListScroll .list-item').forEach((el, idx) => {
+        const item = window._sentRecords[idx];
+        el.classList.toggle('active', item && item.id === msgId);
+      });
+    }
+
+    function renderSentDetail(r) {
+      const pane = document.getElementById('sentDetailPane');
+      let atts = [];
+      try { atts = JSON.parse(r.attachments_json || '[]'); } catch (_) {}
+      pane.innerHTML = `
+        <div class="card" style="margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:16px; font-weight:700;">${escapeHtml(r.company_name)} <span style="font-size:12px; font-weight:500; color:var(--muted);">(${escapeHtml(r.country || '海外')})</span></div>
+              <div style="margin-top:8px; display:flex; flex-direction:column; gap:4px; font-size:12.5px;">
+                <div><strong>发件邮箱：</strong><span style="font-family:monospace; color:var(--primary);">${escapeHtml(r.sender)}</span>${r.sender_person_name ? ` <span class="pill pill-green">落款人名: ${escapeHtml(r.sender_person_name)}</span>` : ''}</div>
+                <div><strong>收件邮箱：</strong><span style="font-family:monospace;">${escapeHtml(r.recipient)}</span></div>
+                <div><strong>发出时间：</strong>${escapeHtml(r.created_at || '')} · <strong>当前状态：</strong><span class="pill pill-blue">${escapeHtml(statusLabelMap[r.lead_status] || r.lead_status)}</span></div>
+                ${atts.length > 0 ? `<div><strong>附带附件：</strong>${escapeHtml(atts.join(', '))}</div>` : ''}
+              </div>
+            </div>
+            ${r.website ? `<a href="${escapeHtml(r.website)}" target="_blank" class="btn btn-secondary" style="text-decoration:none; font-size:12px;">打开客户官网 ↗</a>` : ''}
+          </div>
+        </div>
+
+        <div class="dual-mail-grid">
+          <div class="card">
+            <div style="margin-bottom:8px;"><strong>实际发出给客户的外语原文</strong></div>
+            <div style="padding:8px 10px; background:#f1f5f9; border-radius:6px; font-weight:600; margin-bottom:10px;">
+              标题：${escapeHtml(r.subject || '')}
+            </div>
+            <div style="white-space:pre-line; line-height:1.65; color:var(--text);">${escapeHtml(r.body_original || '')}</div>
+          </div>
+
+          <div class="card" style="background:#fcfcfd;">
+            <div style="margin-bottom:8px;"><strong>中文对照参考</strong></div>
+            <div style="white-space:pre-line; line-height:1.65; color:#334155;">${escapeHtml(r.body_cn || '（此条为人工回复或未记录中文译文）')}</div>
+          </div>
+        </div>
+      `;
     }
 
     // ==================== 客户回信与人工回复 ====================

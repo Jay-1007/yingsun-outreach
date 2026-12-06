@@ -287,6 +287,10 @@ async def api_overview():
         unread_replies = conn.execute(
             "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied' AND unread_reply = 1"
         ).fetchone()["c"]
+        sent_logs_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM messages m JOIN leads l ON m.lead_id = l.id WHERE m.direction = 'outbound' AND l.product_id = ?",
+            (pid,),
+        ).fetchone()["c"]
 
         logs = rows_to_list(
             conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT 30").fetchall()
@@ -321,6 +325,7 @@ async def api_overview():
             "online_accounts": len(enabled_accs),
             "replied_total": replied_total,
             "unread_replies": unread_replies,
+            "sent_logs_total": sent_logs_total,
         },
         "accounts": accounts,
         "logs": logs,
@@ -1120,7 +1125,45 @@ async def api_export_leads_excel():
     )
 
 
-# ==================== 6. 客户回信收件箱与人工介入回复 ====================
+# ==================== 6. 发件记录流水 & 客户回信收件箱与人工介入回复 ====================
+
+@app.get("/api/sent_logs")
+async def api_list_sent_logs(
+    account_id: int = Query(0),
+    q: str = Query(""),
+):
+    prod = get_active_product()
+    pid = int(prod.get("id") or 1)
+    sql = """
+        SELECT msg.*,
+               l.company_name, l.country, l.language, l.website, l.grade, l.status AS lead_status,
+               l.grade_reason, l.outreach_angle,
+               COALESCE(ma.sender_person_name, '') AS sender_person_name
+        FROM messages msg
+        JOIN leads l ON msg.lead_id = l.id
+        LEFT JOIN mail_accounts ma ON msg.account_id = ma.id
+        WHERE msg.direction = 'outbound' AND l.product_id = ?
+    """
+    params: List[Any] = [pid]
+    if account_id > 0:
+        sql += " AND msg.account_id = ?"
+        params.append(account_id)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        sql += " AND (l.company_name LIKE ? OR msg.sender LIKE ? OR msg.recipient LIKE ? OR msg.subject LIKE ?)"
+        params.extend([like, like, like, like])
+    sql += " ORDER BY msg.id DESC LIMIT 300"
+
+    with get_conn() as conn:
+        records = rows_to_list(conn.execute(sql, params).fetchall())
+        accounts = rows_to_list(
+            conn.execute(
+                "SELECT id, email, sender_person_name, sent_today, daily_limit, enabled FROM mail_accounts WHERE product_id IN (0, ?) ORDER BY id ASC",
+                (pid,),
+            ).fetchall()
+        )
+    return {"records": records, "accounts": accounts}
+
 
 @app.get("/api/inbox")
 async def api_list_inbox():

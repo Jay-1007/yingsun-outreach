@@ -125,7 +125,10 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
                 raise RuntimeError(f"{model_name} 调用失败 HTTP {resp.status_code}: {body[:200]}")
 
             if not switch_model:
-                # 主模型是临时故障重试 3 次仍失败：不切模型，本条稍后由后台自动重试
+                # 若主模型遇到谷歌服务器持续 503 繁忙/超时，允许本次临时切备用模型兜底（下条客户仍优先回主模型）
+                if model_name == primary and len(candidate_chain) > 1 and any(("503" in e or "超时" in e) for e in errors):
+                    add_log("AI引擎", f"{primary} 当前谷歌服务器拥堵繁忙，本次临时切换 {fallback} 接力处理不卡单", "warn")
+                    continue
                 break
 
         raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")

@@ -193,6 +193,12 @@ class BatchMailAccountReq(BaseModel):
     max_interval_min: int = 30
 
 
+class BulkQuotaReq(BaseModel):
+    daily_limit: int = 20
+    min_interval_min: int = 10
+    max_interval_min: int = 20
+
+
 class TranslateReq(BaseModel):
     chinese_text: str
 
@@ -1445,6 +1451,24 @@ async def api_batch_add_accounts(req: BatchMailAccountReq):
         "skipped": skipped,
         "preview": imported_preview[:10],
     }
+
+
+@app.post("/api/accounts/bulk_quota")
+async def api_bulk_update_quota(req: BulkQuotaReq):
+    lim = max(1, min(100, int(req.daily_limit)))
+    min_i = max(3, min(120, int(req.min_interval_min)))
+    max_i = max(min_i, min(180, int(req.max_interval_min)))
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE mail_accounts SET daily_limit = ?, min_interval_min = ?, max_interval_min = ?",
+            (lim, min_i, max_i),
+        )
+        cnt = cur.rowcount or 0
+        total_cap = conn.execute(
+            "SELECT COALESCE(SUM(daily_limit), 0) AS c FROM mail_accounts WHERE enabled = 1"
+        ).fetchone()["c"]
+    add_log("邮箱调额", f"已将全部 {cnt} 个发信账号调为每号 {lim} 封/天（间隔 {min_i}~{max_i} 分钟），当前全池日总上限：{total_cap} 封", "info")
+    return {"ok": True, "updated": cnt, "total_daily_cap": int(total_cap)}
 
 
 @app.post("/api/accounts/test_all")

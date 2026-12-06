@@ -153,19 +153,26 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
     智能挑选当前可发信的邮箱账号：
     1. 支持按产品线物理隔离（仅挑选通用邮箱 product_id=0 或绑定了当前 product_id 的专属邮箱）；
     2. 跟进邮件严格锁定原发件邮箱；
-    3. 新客户错峰接力（全局任意两封自动发信至少间隔 4 分钟防关联）。
+    3. 跨账号自适应错峰（按邮箱池总日上限动态调节跨号最小间隙 45~150 秒，既保安全又不卡 200~300 封/天放量）。
     """
     reset_daily_counters_if_needed()
     now = datetime.now()
 
     with get_conn() as conn:
+        cap_row = conn.execute(
+            "SELECT COALESCE(SUM(daily_limit), 0) AS total_cap FROM mail_accounts WHERE enabled = 1"
+        ).fetchone()
+        total_cap = int(cap_row["total_cap"] or 0) if cap_row else 0
+        # 约 10 小时有效海外工作窗口内从容消化完当日上限，留足 2x 余量且至少隔 45 秒不扎堆
+        global_gap_sec = 150 if total_cap <= 90 else max(45, min(150, int(18000 / max(total_cap, 1))))
+
         latest_row = conn.execute(
             "SELECT last_sent_at FROM mail_accounts WHERE last_sent_at != '' ORDER BY last_sent_at DESC LIMIT 1"
         ).fetchone()
         if latest_row and latest_row["last_sent_at"]:
             try:
                 last_global = datetime.strptime(latest_row["last_sent_at"], "%Y-%m-%d %H:%M:%S")
-                if (now - last_global).total_seconds() < 240:
+                if (now - last_global).total_seconds() < global_gap_sec:
                     return None
             except Exception:
                 pass

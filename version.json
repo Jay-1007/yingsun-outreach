@@ -1,27 +1,28 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "platform": "windows-x64",
   "build_date": "2026-12-06",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "升级纯原生 WebView2 独立桌面窗体，彻底告别 Edge 浏览器壳与 127.0.0.1 断连画面",
-    "新增启动加载过渡画面与单实例窗口置顶唤起"
+    "解锁日发200+封自适应跨号错峰间隔",
+    "新增邮箱池【批量调额】一键调整每日上限",
+    "支持主模型503繁忙拥堵时临时切换备用模型接力"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "b1994caad1895970c4d35573e32d04c8424d47292350c5a07daf63f2c6d4f977",
+    "backend/ai_engine.py": "e5249e4036b5854573a9d2314d1b170000d75bd3c1355fb8b797e84c4fd626d6",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
-    "backend/mailer.py": "12daa065e5583d22dbb837029fc6c6b0bf7c97f0dc38fcefba46f015034176c9",
-    "backend/main.py": "c33148bd0059f421a2fd8226a3d2de13855385bcc7fbb438d7d9ab766a8c00aa",
+    "backend/mailer.py": "fb5ee0c294fe27b5a5e35e5194c1edca19e70140c806d34b03134669290b7288",
+    "backend/main.py": "edef831cde08404a19cff02a9080c72cfb30d0dbe008ca3239f8260c20197657",
     "backend/scraper.py": "fd8ca9180df8277f354c4056d536d91169e23bd53b364451f4fe49df2865916f",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
     "backend/worker.py": "3fb4facf5c8c911f181ccfdbe21f59ec7591f86be329a3569548b2c362ce3e39",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "db7340b9d206fa7b735597f18b656dcbc4404be323cc818641a78c52eb5c784b"
+    "frontend/index.html": "4d6c2ebf03b32532d563597bf819b4a699d0d0cf20a3bb710bf0de3bc6fb19d0"
   }
 }

@@ -30,7 +30,7 @@ def clean_app_password(pwd: str) -> str:
 
 
 def is_customer_daytime(country_cn: str) -> bool:
-    """判断客户所在国家当前是否处于白天适宜收信时段 (当地时间 08:00 ~ 19:30)"""
+    """判断客户所在国家当前是否处于白天适宜收信时段 (当地时间 09:00 ~ 19:30)"""
     if get_setting("respect_timezone", "1") != "1":
         return True
     prof = COUNTRY_PROFILES.get((country_cn or "").strip())
@@ -39,7 +39,7 @@ def is_customer_daytime(country_cn: str) -> bool:
     utc_now = datetime.now(timezone.utc)
     local_dt = utc_now + timedelta(hours=prof["tz_offset"])
     hour_float = local_dt.hour + local_dt.minute / 60.0
-    return 8.0 <= hour_float <= 19.5
+    return 9.0 <= hour_float <= 19.5
 
 
 def reset_daily_counters_if_needed() -> None:

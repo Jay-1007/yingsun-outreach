@@ -1,12 +1,11 @@
 {
-  "version": "1.3.3",
+  "version": "1.3.4",
   "platform": "windows-x64",
   "build_date": "2026-12-06",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "彻底修复 v1.3.2 启动时 SQLite 事务嵌套死锁导致服务响应超时的故障",
-    "优化在线更新后无缝等待新版本就绪再刷新页面"
+    "将海外客户当地发信黄金时间窗口优化为早上 09:00 ~ 19:30（避开早8点前夜积攒垃圾堆）"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -15,7 +14,7 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
-    "backend/mailer.py": "fb5ee0c294fe27b5a5e35e5194c1edca19e70140c806d34b03134669290b7288",
+    "backend/mailer.py": "fab85d6ca71e39aa32646fd24372444706a5fe91c07a006f77db6e02e105d9b3",
     "backend/main.py": "4681964c1d6a55a836cb374654dc2fc70292e063a73233ed2ca1c7633c466952",
     "backend/scraper.py": "69a0d5faee1beab3d28a210aa19adbe8e28355a5e2ad8369532ad8bde7e85af3",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",

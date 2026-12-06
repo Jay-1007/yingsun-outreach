@@ -78,15 +78,25 @@ def _trigger_graceful_desktop_exit() -> None:
 
 
 async def _desktop_watchdog_loop() -> None:
-    """在 Windows 桌面启动器模式下监控前端存活心跳，若浏览器异常退出超过 35 秒无心跳则自动回收后台"""
+    """在 Windows 桌面启动器模式下监控前端存活，内置系统休眠/锁屏恢复保护（绝不在唤醒瞬间误杀后台）"""
+    global _last_ui_ping_ts
     if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR"):
         return
-    await asyncio.sleep(35.0)
+    await asyncio.sleep(45.0)
+    prev_tick = time.monotonic()
     while True:
         await asyncio.sleep(5.0)
+        now_t = time.monotonic()
+        # 若单次 5 秒休眠实际耗时超过 12 秒，说明电脑刚经历系统休眠/挂起唤醒，重置宽限期防误杀！
+        if (now_t - prev_tick) > 12.0:
+            _last_ui_ping_ts = now_t
+            prev_tick = now_t
+            continue
+        prev_tick = now_t
+
         if _updating_in_progress:
             continue
-        if _has_seen_ui_client and (time.monotonic() - _last_ui_ping_ts) > 35.0:
+        if _has_seen_ui_client and (now_t - _last_ui_ping_ts) > 120.0:
             _trigger_graceful_desktop_exit()
 
 

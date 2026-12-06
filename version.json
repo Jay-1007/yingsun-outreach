@@ -1,11 +1,11 @@
 {
-  "version": "1.2.8",
+  "version": "1.2.9",
   "platform": "windows-x64",
   "build_date": "2026-12-06",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增「数据看板」多维转化复盘面板：实时统计真实送达率、退信率、近14天发信/回信趋势、第1封vs第2封追发对比及各发信账号/目标国家/话术模板回复率"
+    "修复电脑锁屏或休眠唤醒后后台被误关闭导致 127.0.0.1 拒绝连接的问题"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -15,7 +15,7 @@
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
     "backend/mailer.py": "12daa065e5583d22dbb837029fc6c6b0bf7c97f0dc38fcefba46f015034176c9",
-    "backend/main.py": "d7bb25860e6f99c1fcdc84ff9fbc9e78f5be2b8f3c2313f597281a6be2dd2dbf",
+    "backend/main.py": "d62d04d488c50437c838633bc62b9e49351ed8d22f5badc55f8be66d820d4c66",
     "backend/scraper.py": "fd8ca9180df8277f354c4056d536d91169e23bd53b364451f4fe49df2865916f",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
     "backend/worker.py": "3fb4facf5c8c911f181ccfdbe21f59ec7591f86be329a3569548b2c362ce3e39",

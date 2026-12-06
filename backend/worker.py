@@ -207,9 +207,25 @@ class AutopilotWorker:
         if not queries:
             if not gemini_key:
                 return False
-            self.current_stage = "正在用 AI 生成各国母语搜索词..."
+            self.current_stage = "正在用 AI 生成各国母语搜索词（避开历史已用词）..."
+            used_q_list: List[str] = []
+            with get_conn() as conn:
+                hist_rows = conn.execute(
+                    "SELECT queries_json FROM search_tasks WHERE product_id = ? AND id != ? AND queries_json != '[]' ORDER BY id DESC LIMIT 12",
+                    (task["product_id"], task["id"]),
+                ).fetchall()
+                for hr in hist_rows:
+                    try:
+                        parsed_h = json.loads(hr["queries_json"] or "[]")
+                        qs = parsed_h.get("queries", []) if isinstance(parsed_h, dict) else parsed_h
+                        for q_it in qs:
+                            q_s = (q_it.get("query") or "").strip() if isinstance(q_it, dict) else ""
+                            if q_s and q_s not in used_q_list:
+                                used_q_list.append(q_s)
+                    except Exception:
+                        pass
             try:
-                q_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product)
+                q_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
                 queries = q_plan.get("queries") or []
                 target_limit = int(q_plan.get("target_lead_limit") or 0)
             except Exception as exc:
@@ -263,7 +279,28 @@ class AutopilotWorker:
                 gl=q_obj["gl"],
                 hl=q_obj["hl"],
                 num=20,
+                start_page=1,
             )
+            # 若前 2 页搜出来的全是已开发过的老客户域名（去重后剩很少），自动往后深翻到第 3~4 页挖腰部新买家！
+            fresh_est = [
+                it for it in items
+                if it.get("domain") and not is_domain_or_company_duplicate(it["domain"], it.get("company_name", ""), int(task["product_id"]))
+            ]
+            if len(fresh_est) < 4 and task["mode"] == "google_web":
+                deeper = await serper_google_search(
+                    q_obj["query"],
+                    api_key=serper_key,
+                    mode="google_web",
+                    gl=q_obj["gl"],
+                    hl=q_obj["hl"],
+                    num=20,
+                    start_page=3,
+                )
+                seen_doms = {x.get("domain") for x in items}
+                for d_it in deeper:
+                    if d_it.get("domain") and d_it["domain"] not in seen_doms:
+                        items.append(d_it)
+                        seen_doms.add(d_it["domain"])
         except Exception as exc:
             err_s = str(exc)
             add_log("拓客搜索", f"Serper 搜索提示 ({q_obj['query']}): {err_s}", "warn")

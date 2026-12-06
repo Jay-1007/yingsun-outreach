@@ -452,9 +452,9 @@ def _sanitize_query_for_serper_free_tier(q: str) -> str:
 
 
 async def serper_google_search(
-    query: str, api_key: str, mode: str = "google_web", gl: str = "de", hl: str = "de", num: int = 10
+    query: str, api_key: str, mode: str = "google_web", gl: str = "de", hl: str = "de", num: int = 10, start_page: int = 1
 ) -> List[Dict[str, Any]]:
-    """调用 Serper.dev 接口执行 Google 全球网页搜索或 Google Maps 实体商家搜索（自动兼容免费账号限制）"""
+    """调用 Serper.dev 接口执行 Google 全球网页搜索或 Google Maps 实体商家搜索（自动兼容免费账号限制并支持深翻页）"""
     if not api_key:
         raise ValueError("尚未配置 Serper 谷歌搜索 API Key")
 
@@ -466,7 +466,9 @@ async def serper_google_search(
     async with httpx.AsyncClient(timeout=18.0) as client:
         if mode == "google_maps":
             clean_map_q = _sanitize_query_for_serper_free_tier(query) or query
-            payload = {"q": clean_map_q, "gl": gl, "hl": hl}
+            payload: Dict[str, Any] = {"q": clean_map_q, "gl": gl, "hl": hl}
+            if start_page > 1:
+                payload["page"] = start_page
             resp = await client.post("https://google.serper.dev/places", headers=headers, json=payload)
             if resp.status_code == 400:
                 resp = await client.post("https://google.serper.dev/places", headers=headers, json={"q": clean_map_q, "gl": gl})
@@ -487,11 +489,11 @@ async def serper_google_search(
                     }
                 )
         else:
-            pages_to_fetch = 2 if num > 10 else 1
+            page_count = 2 if num > 10 else 1
             active_q = query.strip()
 
-            for page_no in range(1, pages_to_fetch + 1):
-                payload: Dict[str, Any] = {"q": active_q, "gl": gl, "hl": hl, "num": safe_num}
+            for page_no in range(start_page, start_page + page_count):
+                payload = {"q": active_q, "gl": gl, "hl": hl, "num": safe_num}
                 if page_no > 1:
                     payload["page"] = page_no
 
@@ -504,7 +506,7 @@ async def serper_google_search(
                     active_q = fallback_q
                     retry_payload: Dict[str, Any] = {"q": active_q, "gl": gl, "num": safe_num}
                     if page_no > 1:
-                        break
+                        retry_payload["page"] = page_no
                     resp = await client.post("https://google.serper.dev/search", headers=headers, json=retry_payload)
 
                 resp.raise_for_status()

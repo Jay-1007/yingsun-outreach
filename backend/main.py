@@ -78,9 +78,11 @@ def _trigger_graceful_desktop_exit() -> None:
 
 
 async def _desktop_watchdog_loop() -> None:
-    """在 Windows 桌面启动器模式下监控前端存活，内置系统休眠/锁屏恢复保护（绝不在唤醒瞬间误杀后台）"""
+    """在旧版独立浏览器窗口模式下监控前端存活；若由新版原生 WebView2 客户端 (YINGSUN_NATIVE_PARENT=1) 直接托管则无需心跳自杀"""
     global _last_ui_ping_ts
     if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR"):
+        return
+    if os.environ.get("YINGSUN_NATIVE_PARENT") == "1":
         return
     await asyncio.sleep(45.0)
     prev_tick = time.monotonic()
@@ -215,7 +217,7 @@ async def api_ping():
 @app.post("/api/window_closed", include_in_schema=False)
 async def api_window_closed():
     global _close_timer_task
-    if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR") or _updating_in_progress:
+    if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR") or _updating_in_progress or os.environ.get("YINGSUN_NATIVE_PARENT") == "1":
         return {"ok": True}
 
     closed_at = time.monotonic()

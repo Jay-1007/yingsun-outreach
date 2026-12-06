@@ -1020,15 +1020,16 @@ async def api_send_lead_immediately(lead_id: int):
             raise HTTPException(500, f"发送失败: {exc}")
 
         rendered_sent = render_account_placeholders(lead["body_foreign"], acc)
+        rendered_cn = render_account_placeholders(lead.get("body_cn", ""), acc)
         with get_conn() as conn:
             conn.execute(
                 """
                 UPDATE leads SET
-                    status = 'sent_1', assigned_account_id = ?, first_message_id = ?,
-                    last_sent_at = ?, next_action_at = ?
+                    status = 'sent_1', assigned_account_id = ?, body_foreign = ?, body_cn = ?,
+                    first_message_id = ?, last_sent_at = ?, next_action_at = ?
                 WHERE id = ?
                 """,
-                (acc["id"], msg_id, now_str(), next_follow, lead_id),
+                (acc["id"], rendered_sent, rendered_cn, msg_id, now_str(), next_follow, lead_id),
             )
             conn.execute(
                 """
@@ -1037,7 +1038,7 @@ async def api_send_lead_immediately(lead_id: int):
                 """,
                 (
                     lead_id, acc["id"], acc["email"], lead["email"],
-                    lead["subject"], rendered_sent, lead.get("body_cn", ""), msg_id, now_str(),
+                    lead["subject"], rendered_sent, rendered_cn, msg_id, now_str(),
                 ),
             )
         add_log("手动发信", f"已通过 {acc['email']} ({acc.get('sender_person_name', 'Jay')}) 向 {lead['company_name']} 发送开发信", "success")

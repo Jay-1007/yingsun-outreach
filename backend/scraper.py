@@ -25,9 +25,30 @@ FAKE_EMAIL_DOMAINS = {
 }
 
 INVALID_EMAIL_PREFIXES = (
-    "noreply", "no-reply", "donotreply", "privacy", "gdpr", "datenschutz",
-    "abuse", "postmaster", "webmaster", "hostmaster", "jobs", "career", "hr@", "presse",
+    "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
+    "privacy", "privacidade", "gdpr", "lgpd", "dpo", "rodo", "datenschutz", "encarregado", "compliance",
+    "abuse", "postmaster", "webmaster", "hostmaster", "security", "dmca",
+    "jobs", "career", "careers", "vagas", "rh", "curriculo", "curriculos", "trabalhe", "talentos",
+    "recrutamento", "selecao", "estagio", "karriere", "bewerbung", "rekrutacja", "praca", "emploi", "presse", "imprensa",
 )
+
+INVALID_EMAIL_EXACT_LOCALS = {
+    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "sac_lgpd", "jobs", "vagas", "presse", "press",
+}
+
+
+def is_invalid_email_address(email_addr: str) -> bool:
+    em = (email_addr or "").strip().lower()
+    if "@" not in em:
+        return True
+    local, _, dom = em.partition("@")
+    if not local or not dom or dom in FAKE_EMAIL_DOMAINS:
+        return True
+    if local in INVALID_EMAIL_EXACT_LOCALS:
+        return True
+    if any(local == p or local.startswith((p + ".", p + "-", p + "_", p)) for p in INVALID_EMAIL_PREFIXES):
+        return True
+    return False
 
 # 采购 / 进口 / 供应商管理 / 决策层前缀词（多语种覆盖：英/葡/西/德/波/法/意 —— 仅此类一手精准邮箱可评 A 级！）
 BUYER_KEYWORDS = (
@@ -241,9 +262,7 @@ def clean_and_rank_emails(raw_emails: List[str], site_domain: str = "") -> List[
         if em.endswith(bad_ext):
             continue
         local, _, dom = em.partition("@")
-        if not local or not dom or dom in FAKE_EMAIL_DOMAINS:
-            continue
-        if any(local.startswith(p) for p in INVALID_EMAIL_PREFIXES):
+        if is_invalid_email_address(em):
             continue
         seen.add(em)
         role, priority = classify_email_role(em, site_domain)

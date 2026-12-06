@@ -28,6 +28,7 @@ from .mailer import (
     fetch_recent_inbox_messages,
     is_customer_daytime,
     pick_available_account,
+    render_account_placeholders,
     send_email_via_account,
     send_webhook_notification,
 )
@@ -37,6 +38,7 @@ from .scraper import (
     deep_hunt_emails_via_google,
     extract_root_domain,
     is_blocked_platform,
+    is_invalid_email_address,
     lookup_website_for_customs_company,
     scrape_company_website,
     serper_google_search,
@@ -92,6 +94,20 @@ class AutopilotWorker:
     def start(self) -> None:
         with get_conn() as conn:
             conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
+            # 自动回炉修复待发队列里此前被抓进来的招聘/法务隐私邮箱 (如 vagas@ / lgpd@ / rh@)
+            pending_rows = conn.execute(
+                "SELECT id, company_name, email FROM leads WHERE status IN ('queued', 'standby_b') AND email != ''"
+            ).fetchall()
+            requeued_cnt = 0
+            for pr in pending_rows:
+                if is_invalid_email_address(pr["email"]):
+                    conn.execute(
+                        "UPDATE leads SET status = 'discovered', email = '', grade = 'PENDING', grade_reason = '原邮箱属招聘/法务部门，已自动退回重新深挖业务邮箱' WHERE id = ?",
+                        (pr["id"],),
+                    )
+                    requeued_cnt += 1
+            if requeued_cnt > 0:
+                add_log("队列净化", f"已自动拦截 {requeued_cnt} 家招聘/法务邮箱(vagas/lgpd)，重新为您深挖真实业务与采购邮箱", "info")
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())
@@ -652,10 +668,12 @@ class AutopilotWorker:
                     body_text=fc["followup_body_foreign"],
                     in_reply_to=fc.get("first_message_id") or "",
                 )
+                rendered_fu_foreign = render_account_placeholders(fc["followup_body_foreign"], acc)
+                rendered_fu_cn = render_account_placeholders(fc.get("followup_body_cn", ""), acc)
                 with get_conn() as conn:
                     conn.execute(
-                        "UPDATE leads SET status = 'sent_2', followup_count = followup_count + 1, last_sent_at = ?, next_action_at = '' WHERE id = ?",
-                        (now_str(), fc["id"]),
+                        "UPDATE leads SET status = 'sent_2', followup_count = followup_count + 1, followup_body_foreign = ?, followup_body_cn = ?, last_sent_at = ?, next_action_at = '' WHERE id = ?",
+                        (rendered_fu_foreign, rendered_fu_cn, now_str(), fc["id"]),
                     )
                     conn.execute(
                         """
@@ -664,7 +682,7 @@ class AutopilotWorker:
                         """,
                         (
                             fc["id"], acc["id"], acc["email"], fc["email"],
-                            subj, fc["followup_body_foreign"], fc.get("followup_body_cn", ""), msg_id, now_str(),
+                            subj, rendered_fu_foreign, rendered_fu_cn, msg_id, now_str(),
                         ),
                     )
                 add_log("自动跟进", f"使用原账号 {acc['email']} 向 {fc['company_name']} 发送了第 2 封母语跟进信", "info")
@@ -709,18 +727,22 @@ class AutopilotWorker:
                 subject=target_lead["subject"],
                 body_text=target_lead["body_foreign"],
             )
+            rendered_sent = render_account_placeholders(target_lead["body_foreign"], acc)
+            rendered_cn = render_account_placeholders(target_lead.get("body_cn", ""), acc)
             with get_conn() as conn:
                 conn.execute(
                     """
                     UPDATE leads SET
                         status = 'sent_1',
                         assigned_account_id = ?,
+                        body_foreign = ?,
+                        body_cn = ?,
                         first_message_id = ?,
                         last_sent_at = ?,
                         next_action_at = ?
                     WHERE id = ?
                     """,
-                    (acc["id"], msg_id, now_str(), next_follow_str, target_lead["id"]),
+                    (acc["id"], rendered_sent, rendered_cn, msg_id, now_str(), next_follow_str, target_lead["id"]),
                 )
                 conn.execute(
                     """
@@ -729,7 +751,7 @@ class AutopilotWorker:
                     """,
                     (
                         target_lead["id"], acc["id"], acc["email"], target_lead["email"],
-                        target_lead["subject"], target_lead["body_foreign"], target_lead.get("body_cn", ""), msg_id, now_str(),
+                        target_lead["subject"], rendered_sent, rendered_cn, msg_id, now_str(),
                     ),
                 )
             add_log(

@@ -1359,6 +1359,11 @@
             <input id="editLeadSubj" class="input" value="${escapeHtml(l.subject || '')}" style="margin-bottom:8px; font-weight:600;" />
             <label class="label">外语正文</label>
             <textarea id="editLeadBody" rows="11" class="textarea" style="line-height:1.55;">${escapeHtml(l.body_foreign || '')}</textarea>
+            ${(l.body_foreign || '').includes('{SENDER_NAME}') ? `
+              <div style="margin-top:8px; font-size:11.5px; color:var(--primary); background:var(--primary-soft); padding:7px 10px; border-radius:7px; line-height:1.45;">
+                💡 当前为待分配草稿：正式发出那一刻，系统会自动把 <code>{SENDER_NAME}</code> 与网址替换成当次选中那个发信邮箱的专属英文名和发件域名！
+              </div>
+            ` : ''}
           </div>
 
           <div class="card" style="background:#fcfcfd;">

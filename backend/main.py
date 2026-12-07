@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from .ai_engine import (
     analyze_own_website,
     analyze_product_catalog_media,
+    evaluate_and_write_outreach,
     translate_chinese_to_customer_lang,
 )
 from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
@@ -1079,6 +1080,47 @@ async def api_update_lead(lead_id: int, req: LeadUpdateReq):
     with get_conn() as conn:
         conn.execute(f"UPDATE leads SET {', '.join(fields)} WHERE id = ?", vals)
     return {"ok": True}
+
+
+@app.post("/api/leads/{lead_id}/rewrite")
+async def api_rewrite_lead_outreach(lead_id: int):
+    with get_conn() as conn:
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+        if not lead:
+            raise HTTPException(404, "客户不存在")
+        if lead.get("status") in ("sent_1", "sent_2", "replied"):
+            raise HTTPException(400, "该客户开发信已发出，为保持发件记录准确请勿覆盖正文")
+        p_row = conn.execute("SELECT * FROM products WHERE id = ?", (lead.get("product_id") or 1,)).fetchone()
+        prod = row_to_dict(p_row) if p_row else get_active_product()
+
+    ai_res = await evaluate_and_write_outreach(lead, prod)
+    new_subj = (ai_res.get("subject") or "").strip()
+    new_body = (ai_res.get("body_foreign") or "").strip()
+    if not new_subj or not new_body:
+        raise HTTPException(400, f"AI 重新生成正文为空（评估结论：{ai_res.get('grade_reason', '')}）")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE leads SET
+                subject = ?, body_foreign = ?, subject_cn = ?, body_cn = ?,
+                followup_body_foreign = ?, followup_body_cn = ?,
+                outreach_angle = COALESCE(NULLIF(?, ''), outreach_angle)
+            WHERE id = ?
+            """,
+            (
+                new_subj,
+                new_body,
+                ai_res.get("subject_cn") or "",
+                ai_res.get("body_cn") or "",
+                ai_res.get("followup_body_foreign") or "",
+                ai_res.get("followup_body_cn") or "",
+                ai_res.get("outreach_angle") or "",
+                lead_id,
+            ),
+        )
+        updated = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+    return {"ok": True, "lead": updated}
 
 
 @app.post("/api/leads/{lead_id}/send_now")

@@ -1429,9 +1429,12 @@
 
         <div class="dual-mail-grid">
           <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:6px; flex-wrap:wrap;">
               <strong>实际发送给客户的外语原文（可手动修改保存）</strong>
-              <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="saveLeadEdits(${l.id})">保存修改</button>
+              <div style="display:flex; gap:6px;">
+                ${!['sent_1', 'sent_2', 'replied'].includes(l.status) ? `<button id="btnRewriteLead" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:var(--primary); border-color:#bfdbfe;" onclick="rewriteLeadOutreach(${l.id})">✨ 按真人中国工厂重写</button>` : ''}
+                <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="saveLeadEdits(${l.id})">保存修改</button>
+              </div>
             </div>
             <label class="label">收件邮箱</label>
             <input id="editLeadEmail" class="input" value="${escapeHtml(l.email || '')}" style="margin-bottom:8px; font-family:monospace;" />
@@ -1483,6 +1486,20 @@
         await loadLeadsList();
       } catch (e) {
         showToast(e.message, true);
+      }
+    }
+
+    async function rewriteLeadOutreach(leadId) {
+      const btn = document.getElementById('btnRewriteLead');
+      if (btn) { btn.disabled = true; btn.textContent = 'AI 重写中...'; }
+      try {
+        await apiJson(`/api/leads/${leadId}/rewrite`, { method: 'POST' });
+        showToast('已按“中国源头工厂 + 真人口语”重新生成开发信！');
+        await loadLeadsList();
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '✨ 按真人中国工厂重写'; }
       }
     }
 

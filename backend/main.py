@@ -161,6 +161,8 @@ class LeadUpdateReq(BaseModel):
     body_foreign: Optional[str] = None
     grade: Optional[str] = None
     status: Optional[str] = None
+    manual_tier: Optional[str] = None
+    manual_note: Optional[str] = None
 
 
 class MailAccountReq(BaseModel):
@@ -1013,6 +1015,7 @@ async def api_get_customs_data():
 async def api_list_leads(
     grade: str = Query("A"),
     q: str = Query(""),
+    reply_filter: str = Query(""),
 ):
     prod = get_active_product()
     pid = prod["id"]
@@ -1023,6 +1026,20 @@ async def api_list_leads(
         sql += " AND grade = 'A'"
     elif grade == "B":
         sql += " AND grade = 'B'"
+    elif grade == "REPLIED":
+        sql += " AND (status = 'replied' OR (replied_at != '' AND status != 'blacklisted'))"
+        rf = (reply_filter or "").strip()
+        if rf == "ungraded":
+            sql += " AND COALESCE(manual_tier, '') = ''"
+        elif rf in ("S", "A", "B", "C"):
+            sql += " AND manual_tier = ?"
+            params.append(rf)
+        elif rf == "interested":
+            sql += " AND (reply_intent LIKE '%意向%' OR reply_intent LIKE '%询%' OR reply_intent LIKE '%目录%' OR lower(reply_intent) LIKE '%interested%')"
+        elif rf == "referral":
+            sql += " AND (reply_intent LIKE '%转%' OR reply_intent LIKE '%引荐%' OR lower(reply_intent) LIKE '%referral%')"
+        elif rf == "ooo":
+            sql += " AND (reply_intent LIKE '%休假%' OR lower(reply_intent) = 'ooo')"
     elif grade == "C":
         sql += " AND (grade = 'C' OR status IN ('filtered', 'blacklisted'))"
     elif grade == "PENDING":
@@ -1033,7 +1050,10 @@ async def api_list_leads(
         sql += " AND (company_name LIKE ? OR domain LIKE ? OR email LIKE ? OR country LIKE ?)"
         params.extend([like, like, like, like])
 
-    sql += " ORDER BY score DESC, id DESC LIMIT 250"
+    if grade == "REPLIED":
+        sql += " ORDER BY CASE COALESCE(manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, replied_at DESC, id DESC LIMIT 250"
+    else:
+        sql += " ORDER BY score DESC, id DESC LIMIT 250"
     with get_conn() as conn:
         items = rows_to_list(conn.execute(sql, params).fetchall())
     return {"leads": items}
@@ -1043,9 +1063,14 @@ async def api_list_leads(
 async def api_update_lead(lead_id: int, req: LeadUpdateReq):
     fields = []
     vals: List[Any] = []
-    for k in ("email", "subject", "body_foreign", "grade", "status"):
+    for k in ("email", "subject", "body_foreign", "grade", "status", "manual_tier", "manual_note"):
         v = getattr(req, k)
         if v is not None:
+            if k == "manual_tier":
+                v_clean = str(v).strip().upper()
+                if v_clean not in ("", "S", "A", "B", "C"):
+                    raise HTTPException(400, "无效的复评等级")
+                v = v_clean
             fields.append(f"{k} = ?")
             vals.append(v)
     if not fields:
@@ -1121,7 +1146,7 @@ async def api_export_leads_excel():
     with get_conn() as conn:
         rows = rows_to_list(
             conn.execute(
-                "SELECT * FROM leads WHERE product_id = ? AND grade IN ('A', 'B') ORDER BY grade ASC, score DESC",
+                "SELECT * FROM leads WHERE product_id = ? AND (grade IN ('A', 'B') OR status = 'replied') ORDER BY CASE WHEN status = 'replied' THEN 0 ELSE 1 END, grade ASC, score DESC",
                 (prod["id"],),
             ).fetchall()
         )
@@ -1131,9 +1156,9 @@ async def api_export_leads_excel():
     ws.title = f"{prod['name']}精准客户池"
 
     headers = [
-        "客户等级", "评分", "公司名称", "国家", "母语语种", "官方网站",
+        "客户等级", "回信人工复评", "评分", "公司名称", "国家", "母语语种", "官方网站",
         "有效邮箱", "邮箱角色", "电话 / WhatsApp", "负责人",
-        "AI背调分级原因", "跟进状态", "开发信标题", "创建时间",
+        "AI背调分级原因", "跟进状态", "开发信标题", "跟进备注", "创建时间",
     ]
     ws.append(headers)
 
@@ -1152,12 +1177,14 @@ async def api_export_leads_excel():
         "sent_2": "已发跟进信",
         "replied": "客户已回信",
     }
+    tier_map = {"S": "S级·大单重点", "A": "A级·高意向", "B": "B级·普通跟进", "C": "C级·暂缓归档"}
     role_map = {"buyer": "采购/决策人", "colleague": "销售/同事(求引荐)", "general": "公司总机"}
 
     for r in rows:
         ws.append(
             [
                 f"{r.get('grade', '')}级",
+                tier_map.get(r.get("manual_tier", ""), "未复评"),
                 r.get("score", 0),
                 r.get("company_name", ""),
                 r.get("country", ""),
@@ -1170,6 +1197,7 @@ async def api_export_leads_excel():
                 r.get("grade_reason", ""),
                 status_map.get(r.get("status", ""), r.get("status", "")),
                 r.get("subject", ""),
+                r.get("manual_note", ""),
                 r.get("created_at", ""),
             ]
         )

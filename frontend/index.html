@@ -634,12 +634,27 @@
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
               <button class="btn btn-primary" id="gtab-A" onclick="switchLeadGrade('A')" style="padding:5px 10px; font-size:12px;">A级 (真采购)</button>
               <button class="btn btn-secondary" id="gtab-B" onclick="switchLeadGrade('B')" style="padding:5px 10px; font-size:12px;">B级 (求引荐)</button>
+              <button class="btn btn-secondary" id="gtab-REPLIED" onclick="switchLeadGrade('REPLIED')" style="padding:5px 10px; font-size:12px;">✅ 已回信 (<span class="gtabRepliedCount">0</span>)</button>
               <button class="btn btn-secondary" id="gtab-PENDING" onclick="switchLeadGrade('PENDING')" style="padding:5px 10px; font-size:12px;">分析队列中</button>
               <button class="btn btn-secondary" id="gtab-C" onclick="switchLeadGrade('C')" style="padding:5px 10px; font-size:12px;">已淘汰</button>
             </div>
             <div style="display:flex; gap:6px;">
               <input id="leadSearchInput" class="input" placeholder="搜索公司、域名、邮箱或国家..." oninput="loadLeadsList()" style="padding:6px 10px; font-size:12px;" />
               <a href="/api/leads/export" target="_blank" class="btn btn-secondary" style="white-space:nowrap; text-decoration:none;">导出 Excel</a>
+            </div>
+            <div id="replyFilterBar" style="display:none; align-items:center; gap:6px;">
+              <span style="font-size:11.5px; color:var(--muted); white-space:nowrap;">按回复/情况筛选：</span>
+              <select id="replySubFilter" class="input" onchange="selectedLeadId=null; loadLeadsList()" style="padding:5px 8px; font-size:12px; flex:1;">
+                <option value="">全部已回信客户</option>
+                <option value="ungraded">⏳ 待人工二次评级（未分类）</option>
+                <option value="S">🔥 S级 · 大单重点客户</option>
+                <option value="A">⭐ A级 · 高意向洽谈</option>
+                <option value="B">📌 B级 · 一般跟进观察</option>
+                <option value="C">📁 暂缓 / 小单归档</option>
+                <option value="interested">💬 客户主动询盘/要目录</option>
+                <option value="referral">🔁 同事已转介采购</option>
+                <option value="ooo">🌴 自动休假回复</option>
+              </select>
             </div>
           </div>
           <div id="leadsListScroll" class="list-scroll"></div>
@@ -1047,6 +1062,7 @@
         document.getElementById('stGradeSub').textContent = `A级 ${data.stats.grade_a} 家 · 待发队列 ${data.stats.queued_cnt} 家`;
         document.getElementById('stSentToday').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap}`;
         document.getElementById('stReplies').textContent = data.stats.replied_total;
+        document.querySelectorAll('.gtabRepliedCount').forEach(el => { el.textContent = data.stats.replied_total || 0; });
 
         document.getElementById('navLeadCount').textContent = data.stats.grade_ab;
         document.getElementById('navSentCount').textContent = data.stats.sent_logs_total || 0;
@@ -1276,10 +1292,17 @@
     // ==================== 客户管理与双语开发信检视 ====================
     function switchLeadGrade(g) {
       currentLeadGrade = g;
-      ['A', 'B', 'PENDING', 'C'].forEach(k => {
+      selectedLeadId = null;
+      ['A', 'B', 'REPLIED', 'PENDING', 'C'].forEach(k => {
         const btn = document.getElementById('gtab-' + k);
-        btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
+        if (btn) btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
       });
+      const rBar = document.getElementById('replyFilterBar');
+      if (rBar) rBar.style.display = (g === 'REPLIED') ? 'flex' : 'none';
+      if (g !== 'REPLIED') {
+        const sf = document.getElementById('replySubFilter');
+        if (sf) sf.value = '';
+      }
       loadLeadsList();
     }
 
@@ -1296,10 +1319,19 @@
       blacklisted: '已退订拉黑'
     };
 
+    const manualTierBadgeMap = {
+      S: '<span class="pill" style="background:#fef2f2; color:#b91c1c; font-weight:700;">🔥 S级大单</span>',
+      A: '<span class="pill pill-green">⭐ A级高意向</span>',
+      B: '<span class="pill pill-blue">📌 B级跟进</span>',
+      C: '<span class="pill pill-amber">📁 暂缓归档</span>'
+    };
+
     async function loadLeadsList() {
       const q = document.getElementById('leadSearchInput').value.trim();
+      const rfEl = document.getElementById('replySubFilter');
+      const rf = (currentLeadGrade === 'REPLIED' && rfEl) ? rfEl.value : '';
       try {
-        const data = await apiJson(`/api/leads?grade=${encodeURIComponent(currentLeadGrade)}&q=${encodeURIComponent(q)}`);
+        const data = await apiJson(`/api/leads?grade=${encodeURIComponent(currentLeadGrade)}&q=${encodeURIComponent(q)}&reply_filter=${encodeURIComponent(rf)}`);
         window._currentLeads = data.leads || [];
         const box = document.getElementById('leadsListScroll');
         if (window._currentLeads.length === 0) {
@@ -1308,17 +1340,21 @@
         }
         box.innerHTML = window._currentLeads.map(l => {
           const roleText = l.email_role === 'colleague' ? '同事求引荐' : (l.email_role === 'buyer' ? '采购/老板' : '公用邮箱');
+          const tierPill = manualTierBadgeMap[l.manual_tier] || `<span class="pill ${l.grade === 'A' ? 'pill-green' : 'pill-blue'}">${escapeHtml(l.country || '海外')} · ${l.grade}级</span>`;
+          const subLine = (currentLeadGrade === 'REPLIED' && l.reply_intent)
+            ? `💬 回信意图：${escapeHtml(l.reply_intent)}${l.manual_note ? ' · 备注：' + escapeHtml(l.manual_note) : ''}`
+            : escapeHtml(l.grade_reason || l.raw_snippet || l.domain);
           return `<div class="list-item ${l.id === selectedLeadId ? 'active' : ''}" onclick="selectLeadItem(${l.id})">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
               <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(l.company_name)}</strong>
-              <span class="pill ${l.grade === 'A' ? 'pill-green' : 'pill-blue'}">${escapeHtml(l.country || '海外')} · ${l.grade}级</span>
+              ${tierPill}
             </div>
             <div style="color:var(--muted); font-size:11.5px; margin-top:4px; display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical; overflow:hidden;">
-              ${escapeHtml(l.grade_reason || l.raw_snippet || l.domain)}
+              ${subLine}
             </div>
             <div style="display:flex; justify-content:space-between; margin-top:6px; font-size:11.5px; color:var(--muted);">
               <span style="font-family:monospace;">${escapeHtml(l.email || l.domain)} (${roleText})</span>
-              <span style="color:var(--primary); font-weight:500;">${statusLabelMap[l.status] || l.status}</span>
+              <span style="color:${l.status === 'replied' ? 'var(--success)' : 'var(--primary)'}; font-weight:${l.status === 'replied' ? '600' : '500'};">${statusLabelMap[l.status] || l.status}</span>
             </div>
           </div>`;
         }).join('');
@@ -1363,9 +1399,24 @@
               </div>
               <div style="margin-top:8px; font-size:12.5px; color:var(--muted);">
                 <strong>AI 分级依据：</strong>${escapeHtml(l.grade_reason || '等待分析中')}
+                ${l.reply_intent ? `<span style="margin-left:10px; color:var(--success); font-weight:600;">· 回信意图：${escapeHtml(l.reply_intent)}</span>` : ''}
+              </div>
+              <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:12px; font-weight:600; color:var(--text);">客户情况人工复评：</span>
+                ${['S', 'A', 'B', 'C'].map(t => {
+                  const labels = { S: '🔥 S级·大单重点', A: '⭐ A级·高意向', B: '📌 B级·跟进观察', C: '📁 暂缓归档' };
+                  const active = (l.manual_tier || '') === t;
+                  return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 9px; font-size:11.5px;" onclick="setLeadManualTier(${l.id}, '${t}')">${labels[t]}</button>`;
+                }).join('')}
+                ${(l.manual_tier || '') ? `<button type="button" class="btn btn-secondary" style="padding:4px 8px; font-size:11px; color:var(--muted);" onclick="setLeadManualTier(${l.id}, '')">清除评级</button>` : ''}
+                <div style="display:flex; gap:5px; flex:1; min-width:210px; margin-left:4px;">
+                  <input id="manualNoteInput" class="input" value="${escapeHtml(l.manual_note || '')}" placeholder="人工跟进备注（如：要目录和40HQ报价，周五跟进）" style="padding:4px 8px; font-size:11.5px;" onkeydown="if(event.key==='Enter')saveLeadManualNote(${l.id})" />
+                  <button type="button" class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px; white-space:nowrap;" onclick="saveLeadManualNote(${l.id})">存备注</button>
+                </div>
               </div>
             </div>
-            <div style="display:flex; gap:8px;">
+            <div style="display:flex; gap:8px; align-items:center;">
+              ${l.status === 'replied' ? `<button class="btn btn-primary" style="background:var(--success); border-color:var(--success);" onclick="switchPage('inbox')">💬 去回信台沟通</button>` : ''}
               ${l.status === 'standby_b' ? `<button class="btn btn-secondary" onclick="moveBToQueue(${l.id})">加入自动发信队列</button>` : ''}
               ${l.body_foreign && l.email ? (
                 ['sent_1', 'sent_2', 'replied'].includes(l.status)
@@ -1410,6 +1461,29 @@
           </div>
         </div>
       `;
+    }
+
+    async function setLeadManualTier(leadId, tier) {
+      try {
+        await apiJson(`/api/leads/${leadId}`, { method: 'PUT', body: JSON.stringify({ manual_tier: tier }) });
+        const tipMap = { S: '已评为 🔥 S级·大单重点客户', A: '已评为 ⭐ A级·高意向洽谈', B: '已评为 📌 B级·一般跟进观察', C: '已归入 📁 暂缓/小单归档', '': '已清除人工复评标签' };
+        showToast(tipMap[tier] || '已更新客户复评等级');
+        await loadLeadsList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function saveLeadManualNote(leadId) {
+      const inp = document.getElementById('manualNoteInput');
+      const note = inp ? inp.value.trim() : '';
+      try {
+        await apiJson(`/api/leads/${leadId}`, { method: 'PUT', body: JSON.stringify({ manual_note: note }) });
+        showToast('已保存客户人工跟进备注');
+        await loadLeadsList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
     }
 
     async function saveLeadEdits(leadId, silentReload = false) {

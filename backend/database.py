@@ -47,6 +47,12 @@ def rows_to_list(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, col: str, definition: str) -> None:
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+
+
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(
@@ -164,6 +170,8 @@ def init_db() -> None:
                 replied_at TEXT DEFAULT '',
                 reply_intent TEXT DEFAULT '',
                 unread_reply INTEGER DEFAULT 0,
+                manual_tier TEXT DEFAULT '',
+                manual_note TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -224,6 +232,9 @@ def init_db() -> None:
             )
 
         # 自动将历史存量明文密钥与邮箱密码原地升级为本机加密密文落盘
+        _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
+        _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
+
         for sk in SECRET_SETTING_KEYS:
             r = conn.execute("SELECT value FROM settings WHERE key = ?", (sk,)).fetchone()
             if r and r["value"] and not r["value"].startswith("enc:v1:"):

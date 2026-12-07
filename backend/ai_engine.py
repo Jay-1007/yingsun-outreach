@@ -208,7 +208,7 @@ async def analyze_own_website(website_url: str) -> Dict[str, Any]:
   "selling_points": "分 1、2、3 条用精炼中文总结我方主营产品系列、材质与供应链优势",
   "contact_whatsapp": "{info.get('phone_whatsapp') or ''}"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.3)
+    return await call_gemini_json(prompt, temperature=0.3, thinking_level="medium")
 
 
 async def generate_localized_search_queries(
@@ -255,7 +255,7 @@ async def generate_localized_search_queries(
     }}
   ]
 }}"""
-    res = await call_gemini_json(prompt, temperature=0.3)
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="medium")
     queries = res.get("queries") or []
     valid = []
     for q in queries[:8]:
@@ -351,7 +351,8 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
   "followup_body_cn": "第2封跟进正文的中文翻译（含末尾温和人话版不打扰收尾）"
 }}"""
 
-    return await call_gemini_json(prompt, temperature=0.4)
+    target_thinking = "high" if email_role == "buyer" else "medium"
+    return await call_gemini_json(prompt, temperature=0.4, thinking_level=target_thinking)
 
 
 async def analyze_incoming_reply(
@@ -379,7 +380,7 @@ async def analyze_incoming_reply(
   "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟回复草稿（落款签 {sender_person_name}）",
   "draft_reply_cn": "回复草稿中文说明"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.3)
+    return await call_gemini_json(prompt, temperature=0.3, thinking_level="high")
 
 
 async def translate_chinese_to_customer_lang(
@@ -399,4 +400,4 @@ async def translate_chinese_to_customer_lang(
   "foreign_text": "转化后的完整外语邮件正文",
   "back_translation_cn": "中文核对译文"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.35)
+    return await call_gemini_json(prompt, temperature=0.35, thinking_level="high")

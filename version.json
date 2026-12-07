@@ -1,15 +1,16 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "platform": "windows-x64",
   "build_date": "2026-12-07",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "系统设置邮箱池卡片与数据看板各账号表现表同步新增【昨日发信 / 成功 / 退信 / 回信】统计展示"
+    "新增智能思维分档自动调度：挖掘到一手采购直属邮箱(buyer)、分析客户回信及人工跟单翻译时自动启用 Gemini 4 high 满血推理",
+    "常规搜词拆分及普通总机/求引荐筛查自动降为 medium 档省费提速"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "41ec7336c0eb982c779fbdaaebf48883bc3a366feeefab2223ea7d2329a23f54",
+    "backend/ai_engine.py": "8bc1369f5406ba2a3d02d591252f56a4cd3c1ded3cd66ddc161ee1efebe2b30c",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",

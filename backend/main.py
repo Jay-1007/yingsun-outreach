@@ -336,6 +336,65 @@ def _pct(part: int, whole: int) -> float:
     return round((part / whole) * 100.0, 1) if whole > 0 else 0.0
 
 
+def _compute_yesterday_account_stats(conn) -> Dict[int, Dict[str, int]]:
+    """计算每个发信邮箱昨日的发信总数、成功送达数、退信数与客户回信数"""
+    yday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    stats: Dict[int, Dict[str, int]] = {}
+
+    def _bucket(aid: int) -> Dict[str, int]:
+        if aid not in stats:
+            stats[aid] = {
+                "yesterday_sent": 0,
+                "yesterday_success": 0,
+                "yesterday_bounced": 0,
+                "yesterday_replied": 0,
+            }
+        return stats[aid]
+
+    bounce_ids = {
+        int(r["lead_id"])
+        for r in conn.execute("SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'").fetchall()
+    }
+    bounced_lead_ids = {
+        int(r["id"])
+        for r in conn.execute("SELECT id FROM leads WHERE grade_reason LIKE '%系统退信%'").fetchall()
+    } | bounce_ids
+
+    out_rows = conn.execute(
+        "SELECT account_id, lead_id FROM messages WHERE direction = 'outbound' AND substr(created_at, 1, 10) = ?",
+        (yday_str,),
+    ).fetchall()
+    for row in out_rows:
+        aid = int(row["account_id"] or 0)
+        if aid <= 0:
+            continue
+        b = _bucket(aid)
+        b["yesterday_sent"] += 1
+        if int(row["lead_id"] or 0) in bounced_lead_ids:
+            b["yesterday_bounced"] += 1
+        else:
+            b["yesterday_success"] += 1
+
+    in_rows = conn.execute(
+        """
+        SELECT account_id, COALESCE(intent, '') AS intent
+        FROM messages
+        WHERE direction = 'inbound' AND substr(created_at, 1, 10) = ?
+        """,
+        (yday_str,),
+    ).fetchall()
+    for row in in_rows:
+        aid = int(row["account_id"] or 0)
+        if aid <= 0:
+            continue
+        intent = (row["intent"] or "").lower()
+        if intent in ("bounce", "ooo"):
+            continue
+        _bucket(aid)["yesterday_replied"] += 1
+
+    return stats
+
+
 @app.get("/api/analytics")
 async def api_analytics(days: int = Query(0, ge=0, le=365)):
     """多维度外贸开发信转化漏斗、送达率、账号健康度与国家/话术对比分析"""
@@ -349,6 +408,7 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
         accounts = rows_to_list(conn.execute("SELECT * FROM mail_accounts ORDER BY id ASC").fetchall())
         bounce_rows = conn.execute("SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'").fetchall()
         bounce_msg_ids = {int(r["lead_id"]) for r in bounce_rows}
+        yday_acc_stats = _compute_yesterday_account_stats(conn)
 
         msg_rows = rows_to_list(
             conn.execute(
@@ -452,6 +512,11 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
         st["delivered"] = delivered
         st["delivery_rate"] = _pct(delivered, st["sent_leads"])
         st["reply_rate"] = _pct(st["effective_replied"], delivered)
+        yd = yday_acc_stats.get(int(st["account_id"]), {})
+        st["yesterday_sent"] = int(yd.get("yesterday_sent") or 0)
+        st["yesterday_success"] = int(yd.get("yesterday_success") or 0)
+        st["yesterday_bounced"] = int(yd.get("yesterday_bounced") or 0)
+        st["yesterday_replied"] = int(yd.get("yesterday_replied") or 0)
         by_account.append(st)
 
     # 2. 按国家统计
@@ -1328,8 +1393,14 @@ async def api_list_accounts():
                 """
             ).fetchall()
         )
+        yday_stats = _compute_yesterday_account_stats(conn)
     for r in rows:
         r.pop("app_password", None)
+        yd = yday_stats.get(int(r["id"]), {})
+        r["yesterday_sent"] = int(yd.get("yesterday_sent") or 0)
+        r["yesterday_success"] = int(yd.get("yesterday_success") or 0)
+        r["yesterday_bounced"] = int(yd.get("yesterday_bounced") or 0)
+        r["yesterday_replied"] = int(yd.get("yesterday_replied") or 0)
     return {"accounts": rows}
 
 

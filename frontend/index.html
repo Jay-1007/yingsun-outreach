@@ -763,6 +763,7 @@
                 <tr>
                   <th>发信账号 (落款人)</th>
                   <th>今日/上限</th>
+                  <th>昨日(发/成/回)</th>
                   <th>已发客户</th>
                   <th>退信</th>
                   <th>送达率</th>
@@ -1897,6 +1898,13 @@
                 <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">
                   今日已发 <strong>${a.sent_today} / ${a.daily_limit}</strong> 封 · 间隔 ${a.min_interval_min}~${a.max_interval_min} 分钟 · 服务器 ${escapeHtml(a.smtp_host || '')} · ${escapeHtml(a.status_note || '')}
                 </div>
+                <div style="font-size:11.5px; margin-top:4px; display:flex; align-items:center; gap:9px; flex-wrap:wrap; color:var(--muted);">
+                  <span>昨日表现：</span>
+                  <span>发信 <strong style="color:var(--text);">${a.yesterday_sent || 0}</strong> 封</span>
+                  <span>成功 <strong style="color:var(--success);">${a.yesterday_success || 0}</strong> 封</span>
+                  ${(a.yesterday_bounced || 0) > 0 ? `<span style="color:var(--danger);">退信 <strong>${a.yesterday_bounced}</strong> 封</span>` : ''}
+                  <span>回信 <strong style="color:${(a.yesterday_replied || 0) > 0 ? 'var(--primary)' : 'var(--text)'};">${a.yesterday_replied || 0}</strong> 封</span>
+                </div>
               </div>
               <div style="display:flex; gap:6px;">
                 <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="testMailAcc(${a.id})">测试连接</button>
@@ -2063,7 +2071,7 @@
       // 渲染账号表
       const accs = data.by_account || [];
       document.getElementById('anAccountBody').innerHTML = accs.length === 0
-        ? `<tr><td colspan="6" style="text-align:center; color:var(--muted); padding:20px;">暂未添加发信邮箱账号</td></tr>`
+        ? `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:20px;">暂未添加发信邮箱账号</td></tr>`
         : accs.map(a => `
           <tr>
             <td>
@@ -2071,6 +2079,7 @@
               <div style="font-size:11px; color:var(--muted);">落款：${escapeHtml(a.person)}${a.domain ? ' · ' + escapeHtml(a.domain) : ''}</div>
             </td>
             <td>${a.sent_today} / ${a.daily_limit}</td>
+            <td style="font-size:11.5px; white-space:nowrap;">发 <strong>${a.yesterday_sent || 0}</strong> · 成 <strong style="color:var(--success);">${a.yesterday_success || 0}</strong> · 回 <strong style="color:${(a.yesterday_replied || 0) > 0 ? 'var(--primary)' : 'var(--muted)'};">${a.yesterday_replied || 0}</strong></td>
             <td><strong>${a.sent_leads}</strong></td>
             <td style="color:${a.bounced > 0 ? 'var(--danger)' : 'var(--muted)'};">${a.bounced}</td>
             <td><span class="pill ${a.delivery_rate >= 92 || a.sent_leads === 0 ? 'pill-green' : 'pill-amber'}">${a.sent_leads > 0 ? a.delivery_rate + '%' : '—'}</span></td>

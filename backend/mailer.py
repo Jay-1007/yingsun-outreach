@@ -7,6 +7,7 @@ import random
 import re
 import smtplib
 import ssl
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
@@ -164,10 +165,10 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
         ).fetchone()
         total_cap = int(cap_row["total_cap"] or 0) if cap_row else 0
         # 约 10 小时有效海外工作窗口内从容消化完当日上限，留足 2x 余量且至少隔 45 秒不扎堆
-        global_gap_sec = 150 if total_cap <= 90 else max(45, min(150, int(18000 / max(total_cap, 1))))
+        global_gap_sec = 95 if total_cap <= 90 else max(45, min(95, int(18000 / max(total_cap, 1))))
 
         latest_row = conn.execute(
-            "SELECT last_sent_at FROM mail_accounts WHERE last_sent_at != '' ORDER BY last_sent_at DESC LIMIT 1"
+            "SELECT last_sent_at FROM mail_accounts WHERE enabled = 1 AND last_sent_at != '' ORDER BY last_sent_at DESC LIMIT 1"
         ).fetchone()
         if latest_row and latest_row["last_sent_at"]:
             try:
@@ -210,7 +211,21 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
     return None
 
 
+_account_error_cooldowns: Dict[int, float] = {}
+
+
+def mark_account_temporary_error(account_id: int, error_text: str = "") -> int:
+    """当某邮箱发信发生临时限频/断连或认证报错时，将其短暂冷却避让，绝不阻塞其余正常邮箱接力"""
+    low = (error_text or "").lower()
+    cooldown_sec = 3600 if any(k in low for k in ("535", "auth", "credential", "password", "denied")) else 900
+    _account_error_cooldowns[int(account_id)] = time.monotonic() + cooldown_sec
+    return cooldown_sec
+
+
 def _is_account_cooled_down(acc: Dict[str, Any], now: datetime) -> bool:
+    acc_id = int(acc.get("id") or 0)
+    if acc_id and time.monotonic() < _account_error_cooldowns.get(acc_id, 0.0):
+        return False
     last_str = acc.get("last_sent_at") or ""
     if not last_str:
         return True

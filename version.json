@@ -1,25 +1,26 @@
 {
-  "version": "1.3.8",
+  "version": "1.3.9",
   "platform": "windows-x64",
-  "build_date": "2026-12-06",
+  "build_date": "2026-12-07",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "第1封开发信彻底去掉群发感退订尾巴，保持一对一真人手写体感",
-    "仅在第2封5天跟进结尾附温和人话版不打扰收尾"
+    "1. 默认启用 Gemini 4 中等思考档位 (medium) 并精简传给 AI 的网站正文至 4200 字，兼顾品质同时大幅降本",
+    "2. 修复搜客词耗尽未满目标家数（如跑80只停在57）就提前结束的断点 Bug，支持最多5轮自动续词补齐",
+    "3. 新增发信异常邮箱自动退避避让与夜间待发清晰状态提示"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "7e244411ed284c6c1aa5d400dad55ed7970f6102d0a4670cf7b37a18b196f5db",
+    "backend/ai_engine.py": "41ec7336c0eb982c779fbdaaebf48883bc3a366feeefab2223ea7d2329a23f54",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2968a5da108d062c68d906da4c390a859fd4f630e23ceefd2feb6503d1dcd61f",
-    "backend/mailer.py": "fab85d6ca71e39aa32646fd24372444706a5fe91c07a006f77db6e02e105d9b3",
+    "backend/mailer.py": "e42ee67d45e53f6422e91a59e059d00d55e804598ecb0494c2b82b7c9ac6ee45",
     "backend/main.py": "18834add7be16d7b72e882d6d4a04fa2d944281f861b6e6aae7134876d9c0e91",
-    "backend/scraper.py": "c338e6441ece5faf3e40197581b7c79196b271122501ae9f82f58f52c08b8037",
+    "backend/scraper.py": "1cc8ffb761b6622df1856144c0c7c3fa806b3cfef977df8f955b78acc598867b",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "355a7cd0dbba1783261beb6f0358bc90c1c7d32a9e16c596cebca343b84259cd",
+    "backend/worker.py": "cd9e7faccabcbf80168b7527bd6b1b7b35c51c7b67260e5126f3396b297d0d5b",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "3dc8a21817390d24943072148dd3f55666334d835725ba70915884d8d2ebb93f"

@@ -396,7 +396,7 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
 
         for tag in soup(["script", "style", "noscript", "svg"]):
             tag.decompose()
-        home_text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:4500]
+        home_text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:2500]
         collected_texts.append(f"[首页标题: {site_title}] {home_text}")
 
         for sub_u in sub_urls[:4]:
@@ -413,7 +413,7 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
                     s_txt = re.sub(r"\s+", " ", s_soup.get_text(" ", strip=True))
                     if not contact_person:
                         contact_person = extract_impressum_person(s_txt)
-                    collected_texts.append(f"[子页 {sub_u}]: {s_txt[:2500]}")
+                    collected_texts.append(f"[子页 {sub_u}]: {s_txt[:1000]}")
             except Exception:
                 continue
 
@@ -426,7 +426,7 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
     best_email = valid_emails[0]["email"] if valid_emails else ""
     best_role = valid_emails[0]["role"] if valid_emails else "general"
 
-    combined_text = "\n".join(collected_texts)[:8500]
+    combined_text = "\n".join(collected_texts)[:4200]
     return {
         "reachable": True,
         "title": site_title,

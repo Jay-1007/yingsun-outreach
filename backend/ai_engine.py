@@ -30,10 +30,14 @@ def _extract_json(raw_text: str) -> Dict[str, Any]:
         raise ValueError(f"AI 返回结果非有效 JSON: {txt[:200]}")
 
 
-async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float = 0.35) -> Dict[str, Any]:
+async def call_gemini_parts_json(
+    parts: List[Dict[str, Any]],
+    temperature: float = 0.35,
+    thinking_level: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     支持纯文本及多模态（PDF 产品图册 / 产品图片 inlineData）的 Gemini JSON 调用器，
-    内置严格 13 秒防限速与当日配额满自动接力切换机制。
+    内置严格 13 秒防限速、thinkingLevel 成本控制与当日配额满自动接力切换机制。
     """
     global _last_call_ts
     api_key = get_setting("gemini_api_key", "").strip()
@@ -42,6 +46,10 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
 
     primary = get_setting("primary_model", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
     fallback = get_setting("fallback_model", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+    effective_thinking = (thinking_level or get_setting("thinking_level", "medium") or "medium").strip().lower()
+    if effective_thinking not in {"low", "medium", "high", "xhigh"}:
+        effective_thinking = "medium"
+
     try:
         min_interval = max(4.0, float(get_setting("ai_interval_seconds", "13") or "13"))
     except ValueError:
@@ -56,27 +64,34 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
     if not candidate_chain:
         raise RuntimeError(f"{primary} 与 {fallback} 今日免费额度均已用完，明天自动恢复")
 
-    payload = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {
+    def _build_payload(model_name: str, allow_thinking: bool = True) -> Dict[str, Any]:
+        gen_cfg: Dict[str, Any] = {
             "temperature": temperature,
             "responseMimeType": "application/json",
-        },
-    }
+        }
+        m_low = model_name.lower()
+        if allow_thinking and ("gemini-4" in m_low or "gemini-3.8" in m_low or "gemini-3.5" in m_low):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": effective_thinking}
+        return {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": gen_cfg,
+        }
 
     async with _rate_lock:
         errors: List[str] = []
         for model_name in candidate_chain:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
             switch_model = False
+            use_thinking = True
             # 临时错误（每分钟限速 / 服务繁忙 / 网络超时）在同一个模型上退避重试 3 次，绝不因此换模型
             for attempt in range(3):
                 elapsed = time.monotonic() - _last_call_ts
                 if elapsed < min_interval:
                     await asyncio.sleep(min_interval - elapsed)
+                req_payload = _build_payload(model_name, allow_thinking=use_thinking)
                 try:
                     async with httpx.AsyncClient(timeout=90.0) as client:
-                        resp = await client.post(url, json=payload)
+                        resp = await client.post(url, json=req_payload)
                     _last_call_ts = time.monotonic()
                 except Exception as exc:
                     _last_call_ts = time.monotonic()
@@ -99,6 +114,11 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
                         continue
 
                 body = resp.text[:400]
+                if resp.status_code == 400 and use_thinking and "thinking" in body.lower():
+                    use_thinking = False
+                    errors.append(f"{model_name} 不兼容 thinkingConfig，已自动回退默认思考参数")
+                    continue
+
                 if resp.status_code == 429:
                     if "PerDay" in body or "per day" in body.lower() or "daily" in body.lower():
                         _quota_exhausted_models[model_name] = today
@@ -134,8 +154,12 @@ async def call_gemini_parts_json(parts: List[Dict[str, Any]], temperature: float
         raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")
 
 
-async def call_gemini_json(prompt: str, temperature: float = 0.35) -> Dict[str, Any]:
-    return await call_gemini_parts_json([{"text": prompt}], temperature=temperature)
+async def call_gemini_json(
+    prompt: str,
+    temperature: float = 0.35,
+    thinking_level: Optional[str] = None,
+) -> Dict[str, Any]:
+    return await call_gemini_parts_json([{"text": prompt}], temperature=temperature, thinking_level=thinking_level)
 
 
 async def analyze_product_catalog_media(file_bytes: bytes, mime_type: str, filename: str) -> Dict[str, Any]:
@@ -162,7 +186,7 @@ async def analyze_product_catalog_media(file_bytes: bytes, mime_type: str, filen
         {"inlineData": {"mimeType": mime_type, "data": b64_data}},
         {"text": prompt},
     ]
-    return await call_gemini_parts_json(parts, temperature=0.3)
+    return await call_gemini_parts_json(parts, temperature=0.3, thinking_level="high")
 
 
 async def analyze_own_website(website_url: str) -> Dict[str, Any]:

@@ -27,6 +27,7 @@ from .database import (
 from .mailer import (
     fetch_recent_inbox_messages,
     is_customer_daytime,
+    mark_account_temporary_error,
     pick_available_account,
     render_account_placeholders,
     send_email_via_account,
@@ -174,7 +175,14 @@ class AutopilotWorker:
                 did_send = await self._step_dispatch_one_email()
 
                 if not any([did_search, did_customs_lookup, did_scrape, did_ai, did_send]):
-                    self.current_stage = "后台巡航监控回信与排期中"
+                    with get_conn() as conn:
+                        q_cnt = conn.execute(
+                            "SELECT COUNT(*) AS c FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != ''"
+                        ).fetchone()["c"]
+                    if q_cnt > 0:
+                        self.current_stage = f"待发 {q_cnt} 封排期中（等待目标国进入 09:00~19:30 白天或邮箱间隔冷却）"
+                    else:
+                        self.current_stage = "后台巡航监控回信与排期中"
                     await asyncio.sleep(5.0)
                 else:
                     await asyncio.sleep(1.5)
@@ -214,15 +222,18 @@ class AutopilotWorker:
         if isinstance(raw_q, dict):
             queries = raw_q.get("queries") or []
             target_limit = int(raw_q.get("target_lead_limit") or 0)
+            refill_round = int(raw_q.get("auto_refill_round") or 0)
         else:
             queries = raw_q
             target_limit = 0
+            refill_round = 0
 
-        if not queries:
-            if not gemini_key:
-                return False
-            self.current_stage = "正在用 AI 生成各国母语搜索词（避开历史已用词）..."
-            used_q_list: List[str] = []
+        def _collect_used_queries(cur_queries: list) -> list:
+            seen_q: list = []
+            for q_it in cur_queries:
+                q_s = (q_it.get("query") or "").strip() if isinstance(q_it, dict) else ""
+                if q_s and q_s not in seen_q:
+                    seen_q.append(q_s)
             with get_conn() as conn:
                 hist_rows = conn.execute(
                     "SELECT queries_json FROM search_tasks WHERE product_id = ? AND id != ? AND queries_json != '[]' ORDER BY id DESC LIMIT 12",
@@ -234,10 +245,17 @@ class AutopilotWorker:
                         qs = parsed_h.get("queries", []) if isinstance(parsed_h, dict) else parsed_h
                         for q_it in qs:
                             q_s = (q_it.get("query") or "").strip() if isinstance(q_it, dict) else ""
-                            if q_s and q_s not in used_q_list:
-                                used_q_list.append(q_s)
+                            if q_s and q_s not in seen_q:
+                                seen_q.append(q_s)
                     except Exception:
                         pass
+            return seen_q
+
+        if not queries:
+            if not gemini_key:
+                return False
+            self.current_stage = "正在用 AI 生成各国母语搜索词（避开历史已用词）..."
+            used_q_list = _collect_used_queries([])
             try:
                 q_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
                 queries = q_plan.get("queries") or []
@@ -251,11 +269,13 @@ class AutopilotWorker:
             with get_conn() as conn:
                 conn.execute(
                     "UPDATE search_tasks SET queries_json = ?, total_queries = ?, status = 'running' WHERE id = ?",
-                    (json.dumps({"target_lead_limit": target_limit, "queries": queries}, ensure_ascii=False), len(queries), task["id"]),
+                    (json.dumps({"target_lead_limit": target_limit, "auto_refill_round": 0, "queries": queries}, ensure_ascii=False), len(queries), task["id"]),
                 )
             add_log("拓客搜索", f"已拆解 {len(queries)} 组本土母语搜索词，开始自动搜客", "info")
 
         idx = int(task.get("completed_queries") or 0)
+        qualified_cnt = 0
+        pending_digest_cnt = 0
         # 按『最终筛出的带有效邮箱 A/B 级可用买家数』判断是否已达成用户目标家数！
         if target_limit > 0:
             with get_conn() as conn:
@@ -279,6 +299,40 @@ class AutopilotWorker:
                 return False
 
         if idx >= len(queries):
+            # 若设了目标家数且尚有缺口，把手头已抓取的消化完后自动接力补词继续搜（最多续 5 轮），绝不半途卡死！
+            if target_limit > 0 and qualified_cnt < target_limit:
+                if pending_digest_cnt > 0:
+                    return False
+                if refill_round < 5 and gemini_key:
+                    self.current_stage = f"已筛选 {qualified_cnt}/{target_limit} 家，正在自动续写新一轮本土搜索词补齐缺口..."
+                    used_q_list = _collect_used_queries(queries)
+                    seen_lower = {x.lower() for x in used_q_list}
+                    try:
+                        refill_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
+                        more_qs = [
+                            q_it for q_it in (refill_plan.get("queries") or [])
+                            if (q_it.get("query") or "").strip().lower() not in seen_lower
+                        ]
+                    except Exception as exc:
+                        more_qs = []
+                        add_log("接力补词", f"续写新搜索词时暂缓: {exc}", "warn")
+                    if more_qs:
+                        queries.extend(more_qs)
+                        refill_round += 1
+                        with get_conn() as conn:
+                            conn.execute(
+                                "UPDATE search_tasks SET queries_json = ?, total_queries = ?, status = 'running' WHERE id = ?",
+                                (
+                                    json.dumps(
+                                        {"target_lead_limit": target_limit, "auto_refill_round": refill_round, "queries": queries},
+                                        ensure_ascii=False,
+                                    ),
+                                    len(queries),
+                                    task["id"],
+                                ),
+                            )
+                        add_log("接力补词", f"当前筛出 {qualified_cnt}/{target_limit} 家可用买家，已自动续写 {len(more_qs)} 组新词（第 {refill_round} 轮接力）补齐剩余缺口", "info")
+                        return True
             with get_conn() as conn:
                 conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
             return False
@@ -360,7 +414,7 @@ class AutopilotWorker:
             added += 1
 
         new_done = idx + 1
-        new_status = "done" if new_done >= len(queries) else "running"
+        new_status = "done" if (new_done >= len(queries) and target_limit == 0) else "running"
         with get_conn() as conn:
             conn.execute(
                 "UPDATE search_tasks SET completed_queries = ?, found_count = found_count + ?, status = ? WHERE id = ?",
@@ -739,14 +793,15 @@ class AutopilotWorker:
                 add_log("自动跟进", f"使用原账号 {acc['email']} 向 {fc['company_name']} 发送了第 2 封母语跟进信", "info")
                 return True
             except Exception as exc:
-                add_log("发信异常", f"跟进邮件发送失败 ({acc['email']}): {exc}", "warn")
+                cool_s = mark_account_temporary_error(acc["id"], str(exc))
+                add_log("发信异常", f"跟进邮件发送失败 ({acc['email']}，已避让 {cool_s // 60} 分钟): {exc}", "warn")
                 return False
 
         # 再检查排队待发第 1 封开发信的新客户（永远严格优先发 A 级真采购客户，A 级发空后才递补发 B 级求引荐！）
         with get_conn() as conn:
             queued_leads = rows_to_list(
                 conn.execute(
-                    "SELECT * FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' ORDER BY CASE WHEN grade = 'A' THEN 0 ELSE 1 END, score DESC, id ASC LIMIT 20"
+                    "SELECT * FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' ORDER BY CASE WHEN grade = 'A' THEN 0 ELSE 1 END, score DESC, id ASC LIMIT 80"
                 ).fetchall()
             )
 
@@ -812,9 +867,10 @@ class AutopilotWorker:
             )
             return True
         except Exception as exc:
+            cool_s = mark_account_temporary_error(acc["id"], str(exc))
             with get_conn() as conn:
-                conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", (f"异常: {str(exc)[:40]}", acc["id"]))
-            add_log("发信异常", f"账号 {acc['email']} 发送失败: {exc}", "warn")
+                conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", (f"暂避中: {str(exc)[:36]}", acc["id"]))
+            add_log("发信异常", f"账号 {acc['email']} 发送失败，已自动避让 {cool_s // 60} 分钟交由其他正常邮箱接力: {exc}", "warn")
             return False
 
     async def poll_all_inboxes_once(self) -> int:

@@ -1,12 +1,11 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "platform": "windows-x64",
   "build_date": "2026-12-07",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增智能思维分档自动调度：挖掘到一手采购直属邮箱(buyer)、分析客户回信及人工跟单翻译时自动启用 Gemini 4 high 满血推理",
-    "常规搜词拆分及普通总机/求引荐筛查自动降为 medium 档省费提速"
+    "进一步加固自动接力续词容错：若补词时遇网络或 Gemini 临时拥堵，任务保持运行并在下轮自动重试，彻底杜绝中途停在固定数量"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -19,7 +18,7 @@
     "backend/main.py": "3236b8492ca58f8ea26c8edf41734551f229e5289534e86d1adb50b521bab916",
     "backend/scraper.py": "1cc8ffb761b6622df1856144c0c7c3fa806b3cfef977df8f955b78acc598867b",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "cd9e7faccabcbf80168b7527bd6b1b7b35c51c7b67260e5126f3396b297d0d5b",
+    "backend/worker.py": "e86b8c0e06e2b8b4fbb864e3efba4f2e9d661bbe5fcb375415eb55f18a3028a3",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "19241537cdbc1fb4cf68cc75ac4b2a9444e273821bff47b75e572650561b427f"

@@ -307,15 +307,17 @@ class AutopilotWorker:
                     self.current_stage = f"已筛选 {qualified_cnt}/{target_limit} 家，正在自动续写新一轮本土搜索词补齐缺口..."
                     used_q_list = _collect_used_queries(queries)
                     seen_lower = {x.lower() for x in used_q_list}
+                    refill_ok = False
                     try:
                         refill_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
                         more_qs = [
                             q_it for q_it in (refill_plan.get("queries") or [])
                             if (q_it.get("query") or "").strip().lower() not in seen_lower
                         ]
+                        refill_ok = True
                     except Exception as exc:
                         more_qs = []
-                        add_log("接力补词", f"续写新搜索词时暂缓: {exc}", "warn")
+                        add_log("接力补词", f"续写新搜索词时暂缓（稍后自动重试）: {exc}", "warn")
                     if more_qs:
                         queries.extend(more_qs)
                         refill_round += 1
@@ -333,6 +335,8 @@ class AutopilotWorker:
                             )
                         add_log("接力补词", f"当前筛出 {qualified_cnt}/{target_limit} 家可用买家，已自动续写 {len(more_qs)} 组新词（第 {refill_round} 轮接力）补齐剩余缺口", "info")
                         return True
+                    if not refill_ok:
+                        return False
             with get_conn() as conn:
                 conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
             return False

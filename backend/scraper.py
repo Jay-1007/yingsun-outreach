@@ -26,15 +26,22 @@ FAKE_EMAIL_DOMAINS = {
 
 INVALID_EMAIL_PREFIXES = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
-    "privacy", "privacidade", "gdpr", "lgpd", "dpo", "rodo", "datenschutz", "encarregado", "compliance",
-    "abuse", "postmaster", "webmaster", "hostmaster", "security", "dmca",
+    "privacy", "dataprivacy", "data-privacy", "data.privacy", "data_privacy", "dataprotection", "data-protection",
+    "privacidade", "gdpr", "lgpd", "dpo", "rodo", "datenschutz", "encarregado", "compliance", "legal", "juridico",
+    "unsubscribe", "optout", "abuse", "postmaster", "webmaster", "hostmaster", "security", "dmca",
     "jobs", "career", "careers", "vagas", "rh", "curriculo", "curriculos", "trabalhe", "talentos",
     "recrutamento", "selecao", "estagio", "karriere", "bewerbung", "rekrutacja", "praca", "emploi", "presse", "imprensa",
 )
 
 INVALID_EMAIL_EXACT_LOCALS = {
-    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "sac_lgpd", "jobs", "vagas", "presse", "press",
+    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "sac_lgpd", "jobs", "vagas", "presse", "press", "legal",
 }
+
+INVALID_EMAIL_CONTAINS = (
+    "privacy", "privacidade", "dataprotect", "datenschutz", "gdpr", "lgpd",
+    "noreply", "no-reply", "donotreply", "do-not-reply", "unsubscribe", "mailer-daemon",
+    "recrutamento", "curriculo",
+)
 
 
 def is_invalid_email_address(email_addr: str) -> bool:
@@ -45,6 +52,8 @@ def is_invalid_email_address(email_addr: str) -> bool:
     if not local or not dom or dom in FAKE_EMAIL_DOMAINS:
         return True
     if local in INVALID_EMAIL_EXACT_LOCALS:
+        return True
+    if any(tok in local for tok in INVALID_EMAIL_CONTAINS):
         return True
     if any(local == p or local.startswith((p + ".", p + "-", p + "_", p)) for p in INVALID_EMAIL_PREFIXES):
         return True

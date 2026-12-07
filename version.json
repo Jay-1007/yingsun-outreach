@@ -1,12 +1,12 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "platform": "windows-x64",
   "build_date": "2026-12-07",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "全面升级开发信为第一人称真人业务员口语风格：去掉所有AI群发八股腔，标题和前两句直接亮明【中国源头直供工厂+核心具体产品（收纳箱/保鲜盒/垃圾桶等）】",
-    "并在客户管理详情新增✨按真人中国工厂腔一键重写按钮"
+    "加强法务与数据隐私合规邮箱全字串屏蔽（拦截 dataprivacy@/dataprotection@/legal@/unsubscribe@ 等复合邮箱并启动自动清洗重挖）",
+    "同时为发件记录与客户详情外语文本框新增 dir=auto 支持，让阿拉伯语从右到左排版与括号正常显示"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -17,11 +17,11 @@
     "backend/database.py": "1850234a91adc3feb6557cedf40fe44ea8921cd4a648a0ed783d7f337cc701bb",
     "backend/mailer.py": "e42ee67d45e53f6422e91a59e059d00d55e804598ecb0494c2b82b7c9ac6ee45",
     "backend/main.py": "d826cda14e2ce5fff482ef3f416ce25cccd85b6cc7cc59c3fcd0cb100e04933d",
-    "backend/scraper.py": "1cc8ffb761b6622df1856144c0c7c3fa806b3cfef977df8f955b78acc598867b",
+    "backend/scraper.py": "d086c706f8fecf1b8e8e677676f569dd41d1863e06bff24ed1dc61eba82ffdf0",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
     "backend/worker.py": "e86b8c0e06e2b8b4fbb864e3efba4f2e9d661bbe5fcb375415eb55f18a3028a3",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "8e89a7ee8201b8c1938bcd2fba102c7350bb4e61cd64908fbe266a9262bcac60"
+    "frontend/index.html": "1d079e1d1438af271bf8fd839c45520a25274ff2da9aa381e1cfe86ca73e620b"
   }
 }

@@ -1439,9 +1439,9 @@
             <label class="label">收件邮箱</label>
             <input id="editLeadEmail" class="input" value="${escapeHtml(l.email || '')}" style="margin-bottom:8px; font-family:monospace;" />
             <label class="label">外语标题</label>
-            <input id="editLeadSubj" class="input" value="${escapeHtml(l.subject || '')}" style="margin-bottom:8px; font-weight:600;" />
+            <input id="editLeadSubj" dir="auto" class="input" value="${escapeHtml(l.subject || '')}" style="margin-bottom:8px; font-weight:600;" />
             <label class="label">外语正文</label>
-            <textarea id="editLeadBody" rows="11" class="textarea" style="line-height:1.55;">${escapeHtml(l.body_foreign || '')}</textarea>
+            <textarea id="editLeadBody" dir="auto" rows="11" class="textarea" style="line-height:1.55;">${escapeHtml(l.body_foreign || '')}</textarea>
             ${(l.body_foreign || '').includes('{SENDER_NAME}') ? `
               <div style="margin-top:8px; font-size:11.5px; color:var(--primary); background:var(--primary-soft); padding:7px 10px; border-radius:7px; line-height:1.45;">
                 💡 当前为待分配草稿：正式发出那一刻，系统会自动把 <code>{SENDER_NAME}</code> 与网址替换成当次选中那个发信邮箱的专属英文名和发件域名！
@@ -1656,9 +1656,9 @@
           <div class="card">
             <div style="margin-bottom:8px;"><strong>实际发出给客户的外语原文</strong></div>
             <div style="padding:8px 10px; background:#f1f5f9; border-radius:6px; font-weight:600; margin-bottom:10px;">
-              标题：${escapeHtml(r.subject || '')}
+              标题：<span dir="auto" style="unicode-bidi:plaintext;">${escapeHtml(r.subject || '')}</span>
             </div>
-            <div style="white-space:pre-line; line-height:1.65; color:var(--text);">${escapeHtml(r.body_original || '')}</div>
+            <div dir="auto" style="white-space:pre-line; line-height:1.65; color:var(--text); unicode-bidi:plaintext;">${escapeHtml(r.body_original || '')}</div>
           </div>
 
           <div class="card" style="background:#fcfcfd;">

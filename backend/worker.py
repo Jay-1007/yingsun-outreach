@@ -15,6 +15,7 @@ from .ai_engine import (
 from .config import COUNTRY_PROFILES
 from .database import (
     add_log,
+    check_already_contacted_before_send,
     get_active_product,
     get_conn,
     get_setting,
@@ -852,6 +853,17 @@ class AutopilotWorker:
         target_lead = None
         acc = None
         for ql in queued_leads:
+            dup_reason = check_already_contacted_before_send(
+                int(ql["id"]), ql.get("email", ""), ql.get("domain", ""), int(ql.get("product_id") or 0)
+            )
+            if dup_reason:
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                        (f"发信前防重硬闸拦截：{dup_reason}", ql["id"]),
+                    )
+                add_log("防重熔断", f"拦截重复客户 {ql['company_name']}：{dup_reason}", "warn")
+                continue
             if not is_customer_daytime(ql.get("country", "")):
                 continue
             cand_acc = pick_available_account(locked_account_id=0, product_id=int(ql.get("product_id") or 0))

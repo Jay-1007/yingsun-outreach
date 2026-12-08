@@ -29,6 +29,7 @@ from .crypto_store import encrypt_secret
 from .customs import parse_customs_file
 from .database import (
     add_log,
+    check_already_contacted_before_send,
     get_active_product,
     get_all_settings,
     get_conn,
@@ -904,6 +905,12 @@ async def api_upload_customs(file: UploadFile = File(...)):
     if not records:
         raise HTTPException(400, "表格中未识别到有效公司记录")
 
+    dup_flags = [
+        (rec["pre_filtered"] != "1")
+        and is_domain_or_company_duplicate(rec.get("domain") or "", rec["company_name"], int(prod["id"]))
+        for rec in records
+    ]
+
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -925,7 +932,7 @@ async def api_upload_customs(file: UploadFile = File(...)):
         batch_id = cur.lastrowid
 
         added_to_pipeline = 0
-        for rec in records:
+        for rec, is_dup in zip(records, dup_flags):
             if rec["pre_filtered"] == "1":
                 conn.execute(
                     """
@@ -947,13 +954,13 @@ async def api_upload_customs(file: UploadFile = File(...)):
                 continue
 
             dom = rec.get("domain") or ""
-            if dom and is_domain_or_company_duplicate(dom, rec["company_name"], int(prod["id"])):
+            if is_dup:
                 conn.execute(
                     """
                     INSERT INTO leads (
                         product_id, batch_id, company_name, domain, website, country,
                         source, grade, grade_reason, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'customs_excel', 'C', '当前产品线已存在该客户域名，自动跳过', 'filtered', ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'customs_excel', 'C', '历史客户库已存在该域名或公司名，自动防重跳过', 'filtered', ?)
                     """,
                     (prod["id"], batch_id, rec["company_name"], dom, rec["website"], rec["country"], now_str()),
                 )
@@ -1152,6 +1159,14 @@ async def api_send_lead_immediately(lead_id: int):
                     (pid, pid),
                 ).fetchone()
             )
+        dup_reason = check_already_contacted_before_send(lead_id, lead.get("email", ""), lead.get("domain", ""), pid)
+        if dup_reason:
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                    (f"防重熔断：{dup_reason}", lead_id),
+                )
+            raise HTTPException(400, f"防重拦截：{dup_reason}")
         if not acc:
             raise HTTPException(400, "当前业务线尚未绑定可用的发信邮箱，请先在【系统设置】中添加 Gmail")
 

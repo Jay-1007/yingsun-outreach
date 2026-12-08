@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -360,6 +361,33 @@ PUBLIC_FREE_MAIL_DOMAINS = {
 }
 
 
+MULTI_PART_TLDS = {
+    "com.br", "org.br", "net.br", "ind.br", "com.mx", "com.sa", "com.ar",
+    "com.co", "com.tr", "com.au", "com.pl", "com.cn", "co.uk", "co.za", "co.jp",
+}
+
+
+def extract_registrable_domain(domain: str) -> str:
+    """提取可注册主根域名（如 shop.plastrio.com.br -> plastrio.com.br，b2b.wuerth.de -> wuerth.de）"""
+    dom = (domain or "").strip().lower().lstrip(".")
+    if dom.startswith("www."):
+        dom = dom[4:]
+    parts = [p for p in dom.split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    last_two = f"{parts[-2]}.{parts[-1]}"
+    if last_two in MULTI_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last_two
+
+
+def _normalize_company_key(company_name: str) -> str:
+    s = (company_name or "").strip().lower()
+    s = re.sub(r"\b(ltda|s\.?a\.?|s/a|llc|inc|corp|ltd|gmbh|eireli|me|epp|co\.?|sp\.?\s*z\s*o\.?o\.?)\b", " ", s)
+    s = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", s)
+    return s
+
+
 def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_id: int = 0) -> Optional[str]:
     em = (email_addr or "").strip().lower()
     if "@" not in em:
@@ -390,11 +418,15 @@ def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_
 
 def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_id: int = 0) -> bool:
     clean_dom = (domain or "").strip().lower()
+    reg_dom = extract_registrable_domain(clean_dom)
     clean_name = (company_name or "").strip().lower()
+    norm_name = _normalize_company_key(clean_name)
+
     with get_conn() as conn:
         if clean_dom:
             row = conn.execute(
-                "SELECT id FROM leads WHERE lower(domain) = ? LIMIT 1", (clean_dom,)
+                "SELECT id FROM leads WHERE lower(domain) = ? OR lower(domain) = ? OR lower(domain) LIKE ? LIMIT 1",
+                (clean_dom, reg_dom, f"%.{reg_dom}"),
             ).fetchone()
             if row:
                 return True
@@ -404,4 +436,69 @@ def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_
             ).fetchone()
             if row:
                 return True
+        if norm_name and len(norm_name) >= 6:
+            cand_rows = conn.execute(
+                "SELECT company_name FROM leads WHERE company_name != ''"
+            ).fetchall()
+            for cr in cand_rows:
+                if _normalize_company_key(cr["company_name"]) == norm_name:
+                    return True
     return False
+
+
+def check_already_contacted_before_send(
+    lead_id: int, email_addr: str, domain: str = "", product_id: int = 0
+) -> Optional[str]:
+    """发信前最后一道防重铁闸：校验该邮箱/同企业域名/历史出站记录是否曾经发过信或已退订拉黑"""
+    em = (email_addr or "").strip().lower()
+    reg_dom = extract_registrable_domain(domain)
+    _, _, mail_dom = em.partition("@")
+
+    with get_conn() as conn:
+        if em:
+            sent_msg = conn.execute(
+                "SELECT sender, created_at FROM messages WHERE direction = 'outbound' AND lower(recipient) = ? LIMIT 1",
+                (em,),
+            ).fetchone()
+            if sent_msg:
+                return f"发信流水已记录曾向 {em} 发信（{sent_msg['created_at']} via {sent_msg['sender']}）"
+
+            other_same = conn.execute(
+                """
+                SELECT id, company_name, status FROM leads
+                WHERE id != ? AND lower(email) = ?
+                  AND status IN ('sent_1', 'sent_2', 'replied', 'blacklisted')
+                LIMIT 1
+                """,
+                (lead_id, em),
+            ).fetchone()
+            if other_same:
+                return f"邮箱 {em} 已有发信/拉黑历史（客户：{other_same['company_name']} [{other_same['status']}]）"
+
+            if mail_dom and mail_dom not in PUBLIC_FREE_MAIL_DOMAINS:
+                corp_sent = conn.execute(
+                    """
+                    SELECT company_name, email, status FROM leads
+                    WHERE id != ? AND lower(email) LIKE ?
+                      AND status IN ('sent_1', 'sent_2', 'replied', 'blacklisted')
+                    LIMIT 1
+                    """,
+                    (lead_id, f"%@{mail_dom}"),
+                ).fetchone()
+                if corp_sent:
+                    return f"同企业邮箱后缀 @{mail_dom} 已联系/拉黑（{corp_sent['company_name']} <{corp_sent['email']}>）"
+
+        if reg_dom:
+            dom_sent = conn.execute(
+                """
+                SELECT company_name, domain, status FROM leads
+                WHERE id != ?
+                  AND (lower(domain) = ? OR lower(domain) LIKE ?)
+                  AND status IN ('sent_1', 'sent_2', 'replied', 'blacklisted')
+                LIMIT 1
+                """,
+                (lead_id, reg_dom, f"%.{reg_dom}"),
+            ).fetchone()
+            if dom_sent:
+                return f"主域名 {reg_dom} 已联系/拉黑过（{dom_sent['company_name']} [{dom_sent['domain']}]）"
+    return None

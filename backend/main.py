@@ -208,6 +208,7 @@ class TranslateReq(BaseModel):
     chinese_text: str = ""
     foreign_text: str = ""
     direction: str = "to_foreign"
+    live_mode: bool = False
 
 
 class WebhookTestReq(BaseModel):
@@ -1432,7 +1433,9 @@ async def api_translate_reply(lead_id: int, req: TranslateReq):
         person_name = "Jay"
 
     try:
-        res = await translate_chinese_to_customer_lang(req.chinese_text.strip(), lead, prod, sender_person_name=person_name)
+        res = await translate_chinese_to_customer_lang(
+            req.chinese_text.strip(), lead, prod, sender_person_name=person_name, live_mode=req.live_mode
+        )
         return {"ok": True, **res}
     except Exception as exc:
         raise HTTPException(500, f"翻译失败: {exc}")

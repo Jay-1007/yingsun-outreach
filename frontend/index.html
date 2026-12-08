@@ -1760,7 +1760,10 @@
           <div class="card">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
               <strong>人工介入回复（左栏写中文 / 看译文，右栏为实际发送的 ${escapeHtml(lead.language || '外语')} 正稿）</strong>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <label title="开启后在左侧打字停顿约1秒即自动在右侧实时生成客户母语" style="display:flex; align-items:center; gap:4px; font-size:12px; color:#0f766e; font-weight:600; cursor:pointer; background:#f0fdfa; border:1px solid #ccfbf1; padding:4px 8px; border-radius:6px;">
+                  <input id="repLiveAutoSync" type="checkbox" checked /> ⚡ 打字实时同步外语
+                </label>
                 <button id="btnTransToCn" class="btn btn-secondary" style="font-size:12px;" onclick="translateForeignDraftToCn(${lead.id})">🔄 右侧外语译成中文</button>
                 <button id="btnTransToForeign" class="btn btn-primary" style="font-size:12px;" onclick="translateReplyDraft(${lead.id})">✨ 左侧中文一键转客户母语 →</button>
               </div>
@@ -1777,12 +1780,15 @@
             </div>
             <div class="dual-mail-grid" style="gap:10px;">
               <div>
-                <label class="label" style="color:var(--primary);">中文对照 / 在此用中文直接拟稿</label>
-                <textarea id="repChineseBox" rows="7" class="textarea" style="background:#f8fafc; line-height:1.55;" placeholder="可查看右侧AI草稿对应的中文含义；也可以直接在这里写中文大意（例如：您好，附件是我们的最新PDF产品目录和FOB阶梯报价，支持混装...），写好后点右上角「左侧中文一键转客户母语」即可！">${escapeHtml(lastInbound.ai_draft_reply_cn || '')}</textarea>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:6px;">
+                  <label class="label" style="color:var(--primary); margin-bottom:0;">中文对照 / 在此用中文直接拟稿</label>
+                  <span id="repSyncStatus" style="font-size:11px; color:var(--muted);"></span>
+                </div>
+                <textarea id="repChineseBox" data-lead-id="${lead.id}" rows="7" class="textarea" style="background:#f8fafc; line-height:1.55;" placeholder="打开会话自动翻译右侧外语到此处；您也可以直接在这里写中文大意，打字停顿1秒右侧会自动实时生成客户母语正稿！">${escapeHtml(lastInbound.ai_draft_reply_cn || '')}</textarea>
               </div>
               <div>
-                <label class="label">实际发送给客户的 ${escapeHtml(lead.language || '外语')} 正文（署名：${escapeHtml(viaPerson)}）</label>
-                <textarea id="repBodyBox" dir="auto" rows="7" class="textarea" style="line-height:1.55;" placeholder="AI预拟或翻译生成的外语正式邮件正文将显示在这里...">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
+                <label class="label" style="margin-bottom:4px;">实际发送给客户的 ${escapeHtml(lead.language || '外语')} 正文（署名：${escapeHtml(viaPerson)}）</label>
+                <textarea id="repBodyBox" data-lead-id="${lead.id}" dir="auto" rows="7" class="textarea" style="line-height:1.55;" placeholder="AI预拟或实时翻译生成的外语正式邮件正文将显示在这里...">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
               </div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:10px;">
@@ -1801,56 +1807,163 @@
             </div>
           </div>
         `;
+        initLiveReplyTranslation(lead.id);
+        if ((lastInbound.ai_draft_reply || '').trim() && !(lastInbound.ai_draft_reply_cn || '').trim()) {
+          translateForeignDraftToCn(lead.id, { silent: true });
+        }
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
       }
     }
 
-    async function translateReplyDraft(leadId) {
-      const cnBox = document.getElementById('repChineseBox');
-      const box = document.getElementById('repBodyBox');
-      const srcCn = (cnBox && cnBox.value.trim()) ? cnBox.value.trim() : box.value.trim();
-      if (!srcCn) return showToast('请先在左侧中文框写下你想回复的中文大意', true);
-      const btn = document.getElementById('btnTransToForeign');
-      if (btn) { btn.disabled = true; btn.textContent = '翻译中...'; }
-      showToast('正在用 Gemini 4 Hydrogen 翻译成地道客户母语...');
-      try {
-        const res = await apiJson(`/api/inbox/${leadId}/translate`, {
-          method: 'POST',
-          body: JSON.stringify({ direction: 'to_foreign', chinese_text: srcCn })
-        });
-        box.value = res.foreign_text || box.value;
-        if (res.back_translation_cn && cnBox) {
-          cnBox.value = res.back_translation_cn;
-        }
-        showToast('已转为地道客户母语并同步左栏核对！确认无误即可发送');
-      } catch (e) {
-        showToast(e.message, true);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '✨ 左侧中文一键转客户母语 →'; }
+    let _liveTransTimer = null;
+    let _liveTransComposing = false;
+    let _liveTransSeq = 0;
+    let _liveTransLastCn = '';
+
+    function setRepSyncStatus(text, color) {
+      const el = document.getElementById('repSyncStatus');
+      if (el) {
+        el.textContent = text || '';
+        el.style.color = color || 'var(--muted)';
       }
     }
 
-    async function translateForeignDraftToCn(leadId) {
+    function initLiveReplyTranslation(leadId) {
+      if (_liveTransTimer) { clearTimeout(_liveTransTimer); _liveTransTimer = null; }
+      _liveTransComposing = false;
+      _liveTransSeq += 1;
+      const cnBox = document.getElementById('repChineseBox');
+      if (!cnBox) return;
+      _liveTransLastCn = cnBox.value.trim();
+
+      const scheduleLiveSync = () => {
+        const autoChk = document.getElementById('repLiveAutoSync');
+        if (!autoChk || !autoChk.checked) return;
+        const val = cnBox.value.trim();
+        if (!val) {
+          if (_liveTransTimer) { clearTimeout(_liveTransTimer); _liveTransTimer = null; }
+          setRepSyncStatus('');
+          return;
+        }
+        if (val === _liveTransLastCn) return;
+        setRepSyncStatus('正在输入，停顿1秒自动译至右栏...', '#64748b');
+        if (_liveTransTimer) clearTimeout(_liveTransTimer);
+        _liveTransTimer = setTimeout(() => {
+          if (!_liveTransComposing) {
+            translateReplyDraft(leadId, { live: true });
+          }
+        }, 1100);
+      };
+
+      cnBox.addEventListener('compositionstart', () => {
+        _liveTransComposing = true;
+        if (_liveTransTimer) { clearTimeout(_liveTransTimer); _liveTransTimer = null; }
+      });
+      cnBox.addEventListener('compositionend', () => {
+        _liveTransComposing = false;
+        scheduleLiveSync();
+      });
+      cnBox.addEventListener('input', () => {
+        if (!_liveTransComposing) {
+          scheduleLiveSync();
+        }
+      });
+    }
+
+    async function translateReplyDraft(leadId, opts = {}) {
+      const isLive = !!(opts && opts.live);
       const cnBox = document.getElementById('repChineseBox');
       const box = document.getElementById('repBodyBox');
-      if (!box || !box.value.trim()) return showToast('右侧外语框目前没有内容可翻译', true);
+      if (!cnBox || !box) return;
+      const srcCn = isLive ? cnBox.value.trim() : (cnBox.value.trim() || box.value.trim());
+      if (!srcCn) {
+        if (!isLive) showToast('请先在左侧中文框写下你想回复的中文大意', true);
+        return;
+      }
+      if (isLive && srcCn === _liveTransLastCn) return;
+      const mySeq = ++_liveTransSeq;
+      _liveTransLastCn = srcCn;
+
+      const btn = document.getElementById('btnTransToForeign');
+      if (isLive) {
+        setRepSyncStatus('⚡ 实时译出右栏外语中...', '#2563eb');
+      } else {
+        if (btn) { btn.disabled = true; btn.textContent = '翻译中...'; }
+        showToast('正在用 Gemini 4 Hydrogen 翻译成地道客户母语...');
+      }
+      try {
+        const res = await apiJson(`/api/inbox/${leadId}/translate`, {
+          method: 'POST',
+          body: JSON.stringify({ direction: 'to_foreign', chinese_text: srcCn, live_mode: isLive })
+        });
+        const curBox = document.getElementById('repBodyBox');
+        const curCn = document.getElementById('repChineseBox');
+        if (!curBox || curBox.dataset.leadId !== String(leadId) || mySeq !== _liveTransSeq) return;
+        curBox.value = res.foreign_text || curBox.value;
+        if (!isLive && res.back_translation_cn && curCn) {
+          curCn.value = res.back_translation_cn;
+          _liveTransLastCn = curCn.value.trim();
+        }
+        if (isLive) {
+          setRepSyncStatus('✓ 已实时同步右栏外语', '#15803d');
+        } else {
+          setRepSyncStatus('✓ 已手动生成右栏外语与核对译文', '#15803d');
+          showToast('已转为地道客户母语并同步左栏核对！确认无误即可发送');
+        }
+      } catch (e) {
+        if (isLive) {
+          setRepSyncStatus(`同步失败: ${e.message}`, '#dc2626');
+          _liveTransLastCn = '';
+        } else {
+          showToast(e.message, true);
+        }
+      } finally {
+        if (!isLive && btn) { btn.disabled = false; btn.textContent = '✨ 左侧中文一键转客户母语 →'; }
+      }
+    }
+
+    async function translateForeignDraftToCn(leadId, opts = {}) {
+      const isSilent = !!(opts && opts.silent);
+      const cnBox = document.getElementById('repChineseBox');
+      const box = document.getElementById('repBodyBox');
+      if (!box || !box.value.trim()) {
+        if (!isSilent) showToast('右侧外语框目前没有内容可翻译', true);
+        return;
+      }
       const btn = document.getElementById('btnTransToCn');
-      if (btn) { btn.disabled = true; btn.textContent = '译回中...'; }
+      if (isSilent) {
+        setRepSyncStatus('⚡ 自动译出左侧中文对照中...', '#2563eb');
+      } else {
+        if (btn) { btn.disabled = true; btn.textContent = '译回中...'; }
+      }
       try {
         const res = await apiJson(`/api/inbox/${leadId}/translate`, {
           method: 'POST',
           body: JSON.stringify({ direction: 'to_cn', foreign_text: box.value })
         });
-        if (cnBox && res.chinese_text) {
-          cnBox.value = res.chinese_text;
-          showToast('已将右侧外语翻成中文显示在左侧！');
+        const curCn = document.getElementById('repChineseBox');
+        if (!curCn || curCn.dataset.leadId !== String(leadId)) return;
+        if (isSilent && curCn.value.trim()) return;
+        if (res.chinese_text) {
+          curCn.value = res.chinese_text;
+          _liveTransLastCn = curCn.value.trim();
+          if (isSilent) {
+            setRepSyncStatus('✓ 已自动显示右侧对应的中文', '#15803d');
+          } else {
+            setRepSyncStatus('✓ 已刷新左侧中文对照', '#15803d');
+            showToast('已将右侧外语翻成中文显示在左侧！');
+          }
         }
       } catch (e) {
-        showToast(e.message, true);
+        if (isSilent) {
+          setRepSyncStatus('自动译回暂未成功，可点右上角手动重试', '#b45309');
+        } else {
+          showToast(e.message, true);
+        }
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '🔄 右侧外语译成中文'; }
+        if (!isSilent && btn) { btn.disabled = false; btn.textContent = '🔄 右侧外语译成中文'; }
       }
     }
 

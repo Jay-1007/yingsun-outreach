@@ -34,10 +34,11 @@ async def call_gemini_parts_json(
     parts: List[Dict[str, Any]],
     temperature: float = 0.35,
     thinking_level: Optional[str] = None,
+    skip_rate_limit: bool = False,
 ) -> Dict[str, Any]:
     """
     支持纯文本及多模态（PDF 产品图册 / 产品图片 inlineData）的 Gemini JSON 调用器，
-    内置严格 13 秒防限速、thinkingLevel 成本控制与当日配额满自动接力切换机制。
+    内置严格 13 秒防限速（人工实时交互可通过 skip_rate_limit 秒级直出）、thinkingLevel 成本控制与备用切换。
     """
     global _last_call_ts
     api_key = get_setting("gemini_api_key", "").strip()
@@ -77,7 +78,8 @@ async def call_gemini_parts_json(
             "generationConfig": gen_cfg,
         }
 
-    async with _rate_lock:
+    async def _run_chain() -> Dict[str, Any]:
+        global _last_call_ts
         errors: List[str] = []
         for model_name in candidate_chain:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
@@ -85,18 +87,21 @@ async def call_gemini_parts_json(
             use_thinking = True
             # 临时错误（每分钟限速 / 服务繁忙 / 网络超时）在同一个模型上退避重试 3 次，绝不因此换模型
             for attempt in range(3):
-                elapsed = time.monotonic() - _last_call_ts
-                if elapsed < min_interval:
-                    await asyncio.sleep(min_interval - elapsed)
+                if not skip_rate_limit:
+                    elapsed = time.monotonic() - _last_call_ts
+                    if elapsed < min_interval:
+                        await asyncio.sleep(min_interval - elapsed)
                 req_payload = _build_payload(model_name, allow_thinking=use_thinking)
                 try:
                     async with httpx.AsyncClient(timeout=90.0) as client:
                         resp = await client.post(url, json=req_payload)
-                    _last_call_ts = time.monotonic()
+                    if not skip_rate_limit:
+                        _last_call_ts = time.monotonic()
                 except Exception as exc:
-                    _last_call_ts = time.monotonic()
+                    if not skip_rate_limit:
+                        _last_call_ts = time.monotonic()
                     errors.append(f"{model_name} 网络超时/中断: {type(exc).__name__}")
-                    await asyncio.sleep(8.0 * (attempt + 1))
+                    await asyncio.sleep(2.0 if skip_rate_limit else 8.0 * (attempt + 1))
                     continue
 
                 if resp.status_code == 200:
@@ -128,12 +133,12 @@ async def call_gemini_parts_json(
                         switch_model = True
                         break
                     errors.append(f"{model_name} 每分钟限速 (429)，等待后重试")
-                    await asyncio.sleep(20.0 * (attempt + 1))
+                    await asyncio.sleep(5.0 if skip_rate_limit else 20.0 * (attempt + 1))
                     continue
 
                 if resp.status_code in (500, 502, 503, 504):
                     errors.append(f"{model_name} 谷歌服务繁忙 ({resp.status_code})")
-                    await asyncio.sleep(10.0 * (attempt + 1))
+                    await asyncio.sleep(3.0 if skip_rate_limit else 10.0 * (attempt + 1))
                     continue
 
                 if resp.status_code == 404:
@@ -153,13 +158,24 @@ async def call_gemini_parts_json(
 
         raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")
 
+    if skip_rate_limit:
+        return await _run_chain()
+    async with _rate_lock:
+        return await _run_chain()
+
 
 async def call_gemini_json(
     prompt: str,
     temperature: float = 0.35,
     thinking_level: Optional[str] = None,
+    skip_rate_limit: bool = False,
 ) -> Dict[str, Any]:
-    return await call_gemini_parts_json([{"text": prompt}], temperature=temperature, thinking_level=thinking_level)
+    return await call_gemini_parts_json(
+        [{"text": prompt}],
+        temperature=temperature,
+        thinking_level=thinking_level,
+        skip_rate_limit=skip_rate_limit,
+    )
 
 
 async def analyze_product_catalog_media(file_bytes: bytes, mime_type: str, filename: str) -> Dict[str, Any]:
@@ -396,7 +412,11 @@ async def analyze_incoming_reply(
 
 
 async def translate_chinese_to_customer_lang(
-    chinese_draft: str, lead: Dict[str, Any], product: Dict[str, Any], sender_person_name: str = "Jay"
+    chinese_draft: str,
+    lead: Dict[str, Any],
+    product: Dict[str, Any],
+    sender_person_name: str = "Jay",
+    live_mode: bool = False,
 ) -> Dict[str, str]:
     brand = product.get("brand_name") or product.get("name") or ""
     prompt = f"""你是一位母语级外贸谈判翻译专家。
@@ -412,7 +432,8 @@ async def translate_chinese_to_customer_lang(
   "foreign_text": "转化后的完整外语邮件正文",
   "back_translation_cn": "中文核对译文"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.35, thinking_level="high")
+    t_lv = "low" if live_mode else "medium"
+    return await call_gemini_json(prompt, temperature=0.35, thinking_level=t_lv, skip_rate_limit=True)
 
 
 async def translate_foreign_to_chinese(foreign_text: str, lead: Dict[str, Any]) -> Dict[str, str]:
@@ -424,4 +445,4 @@ async def translate_foreign_to_chinese(foreign_text: str, lead: Dict[str, Any]) 
 {{
   "chinese_text": "完整准确、通顺易懂的简体中文翻译"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.2, thinking_level="medium")
+    return await call_gemini_json(prompt, temperature=0.2, thinking_level="low", skip_rate_limit=True)

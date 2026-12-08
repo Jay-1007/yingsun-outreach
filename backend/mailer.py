@@ -241,6 +241,62 @@ def _is_account_cooled_down(acc: Dict[str, Any], now: datetime) -> bool:
     return (now - last_dt).total_seconds() >= target_seconds
 
 
+def _make_ssl_context(ignore_eof: bool = False) -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if ignore_eof and hasattr(ssl, "OP_IGNORE_UNEXPECTED_EOF"):
+        ctx.options |= ssl.OP_IGNORE_UNEXPECTED_EOF
+    return ctx
+
+
+def _format_mail_conn_error(prefix: str, exc: Exception) -> str:
+    msg = str(exc)
+    low = msg.lower()
+    if isinstance(exc, smtplib.SMTPAuthenticationError) or "535" in low or "authentication" in low:
+        return f"{prefix}: 账号或客户端专用密码错误(535)"
+    if any(tok in low for tok in ("unexpected_eof", "eof occurred", "ssl", "10054", "connection reset", "timed out")):
+        return f"{prefix}: SSL握手被网络中断(多因梯子开全局/TUN拦截国内邮箱或杀软拦截465端口，请将代理设为规则/绕过大陆再试) [{msg}]"
+    return f"{prefix}: {msg}"
+
+
+def _smtp_execute(
+    host: str,
+    port: int,
+    email_addr: str,
+    pwd: str,
+    timeout: int,
+    fn,
+):
+    attempts: List[Tuple[int, bool]] = [(port, False), (port, True)]
+    if port == 465:
+        attempts.append((587, True))
+
+    last_exc: Optional[Exception] = None
+    for idx, (try_port, ignore_eof) in enumerate(attempts):
+        ctx = _make_ssl_context(ignore_eof=ignore_eof)
+        try:
+            if try_port == 465:
+                with smtplib.SMTP_SSL(host, try_port, timeout=timeout, context=ctx) as server:
+                    server.login(email_addr, pwd)
+                    return fn(server)
+            else:
+                with smtplib.SMTP(host, try_port, timeout=timeout) as server:
+                    server.ehlo()
+                    server.starttls(context=ctx)
+                    server.login(email_addr, pwd)
+                    return fn(server)
+        except smtplib.SMTPAuthenticationError as exc:
+            raise exc
+        except Exception as exc:
+            last_exc = exc
+            low = str(exc).lower()
+            if "535" in low or "authentication" in low:
+                raise exc
+            if idx + 1 < len(attempts):
+                continue
+    assert last_exc is not None
+    raise last_exc
+
+
 def _send_smtp_sync(
     account: Dict[str, Any],
     to_email: str,
@@ -282,17 +338,10 @@ def _send_smtp_sync(
                 filename=p.name,
             )
 
-    ctx = ssl.create_default_context()
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=25, context=ctx) as server:
-            server.login(sender_email, pwd)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(host, port, timeout=25) as server:
-            server.ehlo()
-            server.starttls(context=ctx)
-            server.login(sender_email, pwd)
-            server.send_message(msg)
+    try:
+        _smtp_execute(host, port, sender_email, pwd, 25, lambda s: s.send_message(msg))
+    except Exception as exc:
+        raise RuntimeError(_format_mail_conn_error("SMTP 发信失败", exc)) from exc
 
     return msg_id
 
@@ -330,25 +379,19 @@ def _test_account_connection_sync(account: Dict[str, Any]) -> Tuple[bool, str]:
     imap_host = account.get("imap_host") or "imap.gmail.com"
     imap_port = int(account.get("imap_port") or 993)
 
-    ctx = ssl.create_default_context()
     try:
-        if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15, context=ctx) as s:
-                s.login(email_addr, pwd)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as s:
-                s.starttls(context=ctx)
-                s.login(email_addr, pwd)
+        _smtp_execute(smtp_host, smtp_port, email_addr, pwd, 15, lambda s: s.noop())
     except Exception as exc:
-        return False, f"SMTP 发信登录失败: {exc}"
+        return False, _format_mail_conn_error("SMTP 发信登录失败", exc)
 
     try:
-        imap = imaplib.IMAP4_SSL(imap_host, imap_port)
+        ctx = _make_ssl_context(ignore_eof=True)
+        imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=ctx)
         imap.login(email_addr, pwd)
         imap.select("INBOX", readonly=True)
         imap.logout()
     except Exception as exc:
-        return False, f"IMAP 收信登录失败: {exc}"
+        return False, _format_mail_conn_error("IMAP 收信登录失败", exc)
 
     return True, "SMTP 发信与 IMAP 收信双向连接验证通过！"
 
@@ -420,7 +463,7 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, str]]:
     since_date = (datetime.now() - timedelta(days=4)).strftime("%d-%b-%Y")
     items: List[Dict[str, str]] = []
 
-    imap = imaplib.IMAP4_SSL(imap_host, imap_port)
+    imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=_make_ssl_context(ignore_eof=True))
     try:
         imap.login(email_addr, pwd)
         imap.select("INBOX", readonly=True)

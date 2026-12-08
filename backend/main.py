@@ -294,6 +294,15 @@ async def api_overview():
             "SELECT COUNT(*) AS c FROM messages m JOIN leads l ON m.lead_id = l.id WHERE m.direction = 'outbound' AND l.product_id = ?",
             (pid,),
         ).fetchone()["c"]
+        yday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        yesterday_ab = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade IN ('A', 'B') AND substr(created_at, 1, 10) = ?",
+            (pid, yday_str),
+        ).fetchone()["c"]
+        yesterday_sent_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM messages m JOIN leads l ON m.lead_id = l.id WHERE m.direction = 'outbound' AND l.product_id = ? AND substr(m.created_at, 1, 10) = ?",
+            (pid, yday_str),
+        ).fetchone()["c"]
 
         logs = rows_to_list(
             conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT 30").fetchall()
@@ -325,6 +334,8 @@ async def api_overview():
             "queued_cnt": queued_cnt,
             "sent_today": sent_today_sum,
             "daily_cap": daily_cap_sum,
+            "yesterday_ab": yesterday_ab,
+            "yesterday_sent_total": yesterday_sent_total,
             "online_accounts": len(enabled_accs),
             "replied_total": replied_total,
             "unread_replies": unread_replies,
@@ -1665,7 +1676,7 @@ async def api_test_all_accounts():
     if not accs:
         raise HTTPException(400, "当前没有已启用的发信邮箱账号")
 
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(2)
     ok_cnt = 0
     fail_cnt = 0
 
@@ -1676,12 +1687,13 @@ async def api_test_all_accounts():
             with get_conn() as c2:
                 c2.execute(
                     "UPDATE mail_accounts SET status_note = ? WHERE id = ?",
-                    ("连接正常" if ok else msg[:40], a["id"]),
+                    ("连接正常" if ok else msg[:85], a["id"]),
                 )
             if ok:
                 ok_cnt += 1
             else:
                 fail_cnt += 1
+            await asyncio.sleep(0.25)
 
     await asyncio.gather(*[_check_one(a) for a in accs])
     return {"ok": True, "ok_count": ok_cnt, "fail_count": fail_cnt, "total": len(accs)}
@@ -1713,7 +1725,7 @@ async def api_test_account(acc_id: int):
         raise HTTPException(404, "账号不存在")
     ok, msg = await verify_mail_account(acc)
     with get_conn() as conn:
-        conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", ("连接正常" if ok else msg[:40], acc_id))
+        conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", ("连接正常" if ok else msg[:85], acc_id))
     if not ok:
         raise HTTPException(400, msg)
     return {"ok": True, "message": msg}

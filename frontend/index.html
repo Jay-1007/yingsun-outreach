@@ -567,7 +567,7 @@
           <div class="stat-box">
             <div class="stat-label">今日轮询已发开发信</div>
             <div id="stSentToday" class="stat-num">0 / 0</div>
-            <div class="stat-sub">多邮箱错峰间隔 · 客户白天投递</div>
+            <div id="stSentSub" class="stat-sub">昨日已发 0 封 · 多邮箱错峰投递</div>
           </div>
           <div class="stat-box" style="cursor:pointer; border-color:#bfdbfe;" onclick="switchPage('inbox')">
             <div class="stat-label" style="color:var(--primary); font-weight:600;">收到客户回信 (待人工)</div>
@@ -1059,8 +1059,10 @@
         document.getElementById('stTotalSites').textContent = data.stats.total_sites;
         document.getElementById('stFilteredSub').textContent = `已自动过滤 ${data.stats.filtered_c} 家无效/同行`;
         document.getElementById('stGradeAB').textContent = data.stats.grade_ab;
-        document.getElementById('stGradeSub').textContent = `A级 ${data.stats.grade_a} 家 · 待发队列 ${data.stats.queued_cnt} 家`;
+        document.getElementById('stGradeSub').textContent = `A级 ${data.stats.grade_a} · 昨日+${data.stats.yesterday_ab || 0} 家 · 待发 ${data.stats.queued_cnt}`;
         document.getElementById('stSentToday').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap}`;
+        const sentSubEl = document.getElementById('stSentSub');
+        if (sentSubEl) sentSubEl.textContent = `昨日已发 ${data.stats.yesterday_sent_total || 0} 封 · 多邮箱错峰投递`;
         document.getElementById('stReplies').textContent = data.stats.replied_total;
         document.querySelectorAll('.gtabRepliedCount').forEach(el => { el.textContent = data.stats.replied_total || 0; });
 

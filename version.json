@@ -1,12 +1,12 @@
 {
-  "version": "1.4.5",
+  "version": "1.4.6",
   "platform": "windows-x64",
-  "build_date": "2026-12-07",
+  "build_date": "2026-12-08",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "加强法务与数据隐私合规邮箱全字串屏蔽（拦截 dataprivacy@/dataprotection@/legal@/unsubscribe@ 等复合邮箱并启动自动清洗重挖）",
-    "同时为发件记录与客户详情外语文本框新增 dir=auto 支持，让阿拉伯语从右到左排版与括号正常显示"
+    "1. 主页【筛出精准买家】与【今日轮询已发开发信】卡片小字同步显示昨日新增买家与昨日已发封数",
+    "2. 加固邮件 SSL/TLS 连接容错：465 遇代理或网关 UNEXPECTED_EOF 中断时自动启用兼容模式与 587 STARTTLS 穿透重试，并发全测降至温和 2 并发并提供清晰中文排查指引"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -15,13 +15,13 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "1850234a91adc3feb6557cedf40fe44ea8921cd4a648a0ed783d7f337cc701bb",
-    "backend/mailer.py": "e42ee67d45e53f6422e91a59e059d00d55e804598ecb0494c2b82b7c9ac6ee45",
-    "backend/main.py": "d826cda14e2ce5fff482ef3f416ce25cccd85b6cc7cc59c3fcd0cb100e04933d",
+    "backend/mailer.py": "bf710ebfe5244e6f6f72fdb47a77173ab6488bee80d09004f886c361d8647c8e",
+    "backend/main.py": "6c188cb1916b7123d7c45ad2edf55ab50397be621bf972ac14b942067bc977ff",
     "backend/scraper.py": "d086c706f8fecf1b8e8e677676f569dd41d1863e06bff24ed1dc61eba82ffdf0",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
     "backend/worker.py": "e86b8c0e06e2b8b4fbb864e3efba4f2e9d661bbe5fcb375415eb55f18a3028a3",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "1d079e1d1438af271bf8fd839c45520a25274ff2da9aa381e1cfe86ca73e620b"
+    "frontend/index.html": "7ca14f8188502992f26813f7a983c25c297b114fee3a27476d196ce4322304dd"
   }
 }

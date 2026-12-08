@@ -1723,19 +1723,24 @@
         const lastInbound = [...msgs].reverse().find(m => m.direction === 'inbound') || {};
         const targetToEmail = lastInbound.extracted_referral_email || lastInbound.sender || lead.email;
 
+        const viaPerson = lead.via_person_name || derivePersonJs(lead.via_account_email || '') || 'Jay';
         const msgHtml = msgs.map(m => {
           const isIn = m.direction === 'inbound';
           return `<div class="card" style="margin-bottom:10px; border-left:4px solid ${isIn ? 'var(--primary)' : '#94a3b8'};">
-            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:8px;">
               <span>${isIn ? '📩 客户来信 (' + escapeHtml(m.sender) + ')' : '📤 我方发出 (' + escapeHtml(m.sender) + ')'}</span>
               <span>${escapeHtml(m.created_at)}</span>
             </div>
-            <div style="white-space:pre-line; line-height:1.55;">${escapeHtml(m.body_original)}</div>
-            ${isIn && m.body_cn ? `
-              <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border-soft); color:var(--primary); font-weight:500; white-space:pre-line;">
-                中文翻译：${escapeHtml(m.body_cn)}
+            <div class="dual-mail-grid" style="gap:10px;">
+              <div style="background:#f8fafc; padding:10px; border-radius:8px; border:1px solid var(--border-soft);">
+                <div style="font-size:11px; color:var(--muted); font-weight:600; margin-bottom:4px;">外语原文</div>
+                <div dir="auto" style="white-space:pre-line; line-height:1.55; unicode-bidi:plaintext;">${escapeHtml(m.body_original)}</div>
               </div>
-            ` : ''}
+              <div style="background:#f0f7ff; padding:10px; border-radius:8px; border:1px solid #dbeafe;">
+                <div style="font-size:11px; color:var(--primary); font-weight:600; margin-bottom:4px;">中文对照翻译</div>
+                <div style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(m.body_cn || '（此邮件暂无中文译文记录）')}</div>
+              </div>
+            </div>
             ${m.extracted_referral_email ? `
               <div style="margin-top:8px;" class="pill pill-green">✨ 同事引荐了新采购邮箱：${escapeHtml(m.extracted_referral_email)}（已自动填入下方收件人）</div>
             ` : ''}
@@ -1746,28 +1751,40 @@
           <div style="margin-bottom:12px;">
             <strong style="font-size:16px;">${escapeHtml(lead.company_name)} (${escapeHtml(lead.country || '')})</strong>
             <div style="font-size:12px; color:var(--muted); margin-top:3px;">
-              系统已自动停止群发跟进 · 锁定使用原邮箱 <strong>${escapeHtml(lead.via_account_email || '默认邮箱')}</strong> 回复
+              系统已自动停止群发跟进 · 锁定使用原邮箱 <strong>${escapeHtml(lead.via_account_email || '默认邮箱')}</strong>（落款人：<strong>${escapeHtml(viaPerson)}</strong>）回复
             </div>
           </div>
 
           <div style="margin-bottom:16px;">${msgHtml}</div>
 
           <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
-              <strong>人工介入回复（可直接写中文，点右侧按钮一键转成地道 ${escapeHtml(lead.language || '外语')}）</strong>
-              <button class="btn btn-secondary" onclick="translateReplyDraft(${lead.id})">✨ 中文一键转客户母语</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+              <strong>人工介入回复（左栏写中文 / 看译文，右栏为实际发送的 ${escapeHtml(lead.language || '外语')} 正稿）</strong>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="btnTransToCn" class="btn btn-secondary" style="font-size:12px;" onclick="translateForeignDraftToCn(${lead.id})">🔄 右侧外语译成中文</button>
+                <button id="btnTransToForeign" class="btn btn-primary" style="font-size:12px;" onclick="translateReplyDraft(${lead.id})">✨ 左侧中文一键转客户母语 →</button>
+              </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
               <div>
                 <label class="label">收件人邮箱</label>
                 <input id="repToEmail" class="input" value="${escapeHtml(targetToEmail)}" />
               </div>
               <div>
                 <label class="label">回复标题</label>
-                <input id="repSubject" class="input" value="${escapeHtml(lastInbound.subject || lead.subject || '')}" />
+                <input id="repSubject" dir="auto" class="input" value="${escapeHtml(lastInbound.subject || lead.subject || '')}" />
               </div>
             </div>
-            <textarea id="repBodyBox" rows="6" class="textarea" placeholder="可以直接在这里输入中文回复内容（比如：感谢回复，附件是我们2027最新仿真花PDF目录与批发报价单，每款2箱起订支持混装...），然后点右上角『中文一键转客户母语』！">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
+            <div class="dual-mail-grid" style="gap:10px;">
+              <div>
+                <label class="label" style="color:var(--primary);">中文对照 / 在此用中文直接拟稿</label>
+                <textarea id="repChineseBox" rows="7" class="textarea" style="background:#f8fafc; line-height:1.55;" placeholder="可查看右侧AI草稿对应的中文含义；也可以直接在这里写中文大意（例如：您好，附件是我们的最新PDF产品目录和FOB阶梯报价，支持混装...），写好后点右上角「左侧中文一键转客户母语」即可！">${escapeHtml(lastInbound.ai_draft_reply_cn || '')}</textarea>
+              </div>
+              <div>
+                <label class="label">实际发送给客户的 ${escapeHtml(lead.language || '外语')} 正文（署名：${escapeHtml(viaPerson)}）</label>
+                <textarea id="repBodyBox" dir="auto" rows="7" class="textarea" style="line-height:1.55;" placeholder="AI预拟或翻译生成的外语正式邮件正文将显示在这里...">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
+              </div>
+            </div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:10px;">
               <div style="display:flex; flex-direction:column; gap:5px;">
                 ${lead.catalog_pdf_name ? `
@@ -1791,18 +1808,49 @@
     }
 
     async function translateReplyDraft(leadId) {
+      const cnBox = document.getElementById('repChineseBox');
       const box = document.getElementById('repBodyBox');
-      if (!box.value.trim()) return showToast('请先在框里写下中文大意', true);
+      const srcCn = (cnBox && cnBox.value.trim()) ? cnBox.value.trim() : box.value.trim();
+      if (!srcCn) return showToast('请先在左侧中文框写下你想回复的中文大意', true);
+      const btn = document.getElementById('btnTransToForeign');
+      if (btn) { btn.disabled = true; btn.textContent = '翻译中...'; }
       showToast('正在用 Gemini 4 Hydrogen 翻译成地道客户母语...');
       try {
         const res = await apiJson(`/api/inbox/${leadId}/translate`, {
           method: 'POST',
-          body: JSON.stringify({ chinese_text: box.value })
+          body: JSON.stringify({ direction: 'to_foreign', chinese_text: srcCn })
         });
         box.value = res.foreign_text || box.value;
-        showToast('已转化为地道商务母语！确认无误即可点发送');
+        if (res.back_translation_cn && cnBox) {
+          cnBox.value = res.back_translation_cn;
+        }
+        showToast('已转为地道客户母语并同步左栏核对！确认无误即可发送');
       } catch (e) {
         showToast(e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '✨ 左侧中文一键转客户母语 →'; }
+      }
+    }
+
+    async function translateForeignDraftToCn(leadId) {
+      const cnBox = document.getElementById('repChineseBox');
+      const box = document.getElementById('repBodyBox');
+      if (!box || !box.value.trim()) return showToast('右侧外语框目前没有内容可翻译', true);
+      const btn = document.getElementById('btnTransToCn');
+      if (btn) { btn.disabled = true; btn.textContent = '译回中...'; }
+      try {
+        const res = await apiJson(`/api/inbox/${leadId}/translate`, {
+          method: 'POST',
+          body: JSON.stringify({ direction: 'to_cn', foreign_text: box.value })
+        });
+        if (cnBox && res.chinese_text) {
+          cnBox.value = res.chinese_text;
+          showToast('已将右侧外语翻成中文显示在左侧！');
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 右侧外语译成中文'; }
       }
     }
 
@@ -1811,6 +1859,8 @@
       fd.append('to_email', document.getElementById('repToEmail').value.trim());
       fd.append('subject', document.getElementById('repSubject').value.trim());
       fd.append('body_text', document.getElementById('repBodyBox').value);
+      const cnBox = document.getElementById('repChineseBox');
+      if (cnBox) fd.append('body_cn', cnBox.value.trim());
       const defCat = document.getElementById('repUseDefaultCat');
       fd.append('use_default_catalog', (defCat && defCat.checked) ? '1' : '0');
       const fileEl = document.getElementById('repAttachment');

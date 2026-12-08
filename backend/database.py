@@ -192,6 +192,7 @@ def init_db() -> None:
                 body_original TEXT DEFAULT '',
                 body_cn TEXT DEFAULT '',
                 ai_draft_reply TEXT DEFAULT '',
+                ai_draft_reply_cn TEXT DEFAULT '',
                 intent TEXT DEFAULT '',
                 extracted_referral_email TEXT DEFAULT '',
                 attachments_json TEXT DEFAULT '[]',
@@ -235,6 +236,7 @@ def init_db() -> None:
         # 自动将历史存量明文密钥与邮箱密码原地升级为本机加密密文落盘
         _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
+        _ensure_column(conn, "messages", "ai_draft_reply_cn", "TEXT DEFAULT ''")
 
         for sk in SECRET_SETTING_KEYS:
             r = conn.execute("SELECT value FROM settings WHERE key = ?", (sk,)).fetchone()

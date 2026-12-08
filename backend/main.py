@@ -23,6 +23,7 @@ from .ai_engine import (
     analyze_product_catalog_media,
     evaluate_and_write_outreach,
     translate_chinese_to_customer_lang,
+    translate_foreign_to_chinese,
 )
 from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
 from .crypto_store import encrypt_secret
@@ -204,7 +205,9 @@ class BulkQuotaReq(BaseModel):
 
 
 class TranslateReq(BaseModel):
-    chinese_text: str
+    chinese_text: str = ""
+    foreign_text: str = ""
+    direction: str = "to_foreign"
 
 
 class WebhookTestReq(BaseModel):
@@ -1364,9 +1367,21 @@ async def api_get_thread(lead_id: int):
         )
         if not lead:
             raise HTTPException(404, "会话不存在")
+        via_email = (lead.get("via_account_email") or "").strip()
+        via_person = (lead.get("via_person_name") or "").strip()
+        if (not via_person or via_person.lower() == "auto") and via_email:
+            via_person = derive_sender_person_from_email(via_email)
+        if not via_person:
+            via_person = "Jay"
+        lead["via_person_name"] = via_person
+
         msgs = rows_to_list(
             conn.execute("SELECT * FROM messages WHERE lead_id = ? ORDER BY id ASC", (lead_id,)).fetchall()
         )
+    if via_person.lower() != "jay":
+        for m in msgs:
+            if m.get("ai_draft_reply") and re.search(r"(?m)^Jay\s*\|", m["ai_draft_reply"]):
+                m["ai_draft_reply"] = re.sub(r"(?m)^Jay\s*\|", f"{via_person} |", m["ai_draft_reply"])
     return {"lead": lead, "messages": msgs}
 
 
@@ -1378,8 +1393,6 @@ async def api_poll_inbox_now():
 
 @app.post("/api/inbox/{lead_id}/translate")
 async def api_translate_reply(lead_id: int, req: TranslateReq):
-    if not req.chinese_text.strip():
-        raise HTTPException(400, "请先在输入框中写下中文回复大意")
     with get_conn() as conn:
         lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
         if not lead:
@@ -1388,7 +1401,36 @@ async def api_translate_reply(lead_id: int, req: TranslateReq):
         acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (lead.get("assigned_account_id") or 0,)).fetchone())
     if not prod:
         prod = get_active_product()
-    person_name = (acc.get("sender_person_name") if acc else None) or "Jay"
+
+    if req.direction == "to_cn":
+        ftext = (req.foreign_text or "").strip()
+        if not ftext:
+            raise HTTPException(400, "外语回复框内容为空")
+        try:
+            res = await translate_foreign_to_chinese(ftext, lead)
+            cn_txt = (res.get("chinese_text") or "").strip()
+            if cn_txt:
+                with get_conn() as conn:
+                    last_in = conn.execute(
+                        "SELECT id FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+                        (lead_id,),
+                    ).fetchone()
+                    if last_in:
+                        conn.execute("UPDATE messages SET ai_draft_reply_cn = ? WHERE id = ?", (cn_txt, last_in["id"]))
+            return {"ok": True, "chinese_text": cn_txt}
+        except Exception as exc:
+            raise HTTPException(500, f"翻译成中文失败: {exc}")
+
+    if not req.chinese_text.strip():
+        raise HTTPException(400, "请先在左侧中文框中写下中文回复大意")
+
+    person_name = (acc.get("sender_person_name") if acc else "") or ""
+    person_name = person_name.strip()
+    if (not person_name or person_name.lower() == "auto") and acc and acc.get("email"):
+        person_name = derive_sender_person_from_email(acc["email"])
+    if not person_name:
+        person_name = "Jay"
+
     try:
         res = await translate_chinese_to_customer_lang(req.chinese_text.strip(), lead, prod, sender_person_name=person_name)
         return {"ok": True, **res}
@@ -1402,6 +1444,7 @@ async def api_send_manual_reply(
     to_email: str = Form(...),
     subject: str = Form(...),
     body_text: str = Form(...),
+    body_cn: str = Form(""),
     use_default_catalog: str = Form("0"),
     attachment: Optional[UploadFile] = File(None),
 ):
@@ -1461,12 +1504,12 @@ async def api_send_manual_reply(
                 """
                 INSERT INTO messages (
                     lead_id, account_id, direction, sender, recipient,
-                    subject, body_original, attachments_json, message_id_header, created_at
-                ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                    subject, body_original, body_cn, attachments_json, message_id_header, created_at
+                ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     lead_id, acc["id"], acc["email"], to_email.strip(),
-                    subj, render_account_placeholders(body_text, acc), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
+                    subj, render_account_placeholders(body_text, acc), body_cn.strip(), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
                 ),
             )
         add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")

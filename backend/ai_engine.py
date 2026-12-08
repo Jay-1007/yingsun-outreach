@@ -389,8 +389,8 @@ async def analyze_incoming_reply(
   "summary_tag": "6~10字中文摘要",
   "body_cn": "客户回信全文准确中文翻译",
   "extracted_referral_email": "若提供了新采购邮箱则提取，否则空字符串",
-  "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟回复草稿（落款签 {sender_person_name}）",
-  "draft_reply_cn": "回复草稿中文说明"
+  "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟简短自然的回复草稿（落款必须严格签：{sender_person_name} | {product.get('brand_name') or product.get('name')}，严禁签成其他名字）",
+  "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
     return await call_gemini_json(prompt, temperature=0.3, thinking_level="high")
 
@@ -402,9 +402,9 @@ async def translate_chinese_to_customer_lang(
     prompt = f"""你是一位母语级外贸谈判翻译专家。
 客户公司：{lead.get('company_name')} ({lead.get('country')})
 目标语言：{lead.get('language') or '英语'}
-我方业务员署名：{sender_person_name} ({brand})
+我方业务员真实署名：{sender_person_name} | {brand}
 
-请将以下中文回复大意转化为地道自然的【{lead.get('language') or '英语'}】商务邮件正文（带合适称呼与 {sender_person_name} 落款）：
+请将以下中文回复大意转化为地道自然的【{lead.get('language') or '英语'}】商务邮件正文（带合适称呼与落款，落款必须使用真实业务员名字 {sender_person_name}，切勿写成其他人名）：
 「{chinese_draft}」
 
 严格输出 JSON：
@@ -413,3 +413,15 @@ async def translate_chinese_to_customer_lang(
   "back_translation_cn": "中文核对译文"
 }}"""
     return await call_gemini_json(prompt, temperature=0.35, thinking_level="high")
+
+
+async def translate_foreign_to_chinese(foreign_text: str, lead: Dict[str, Any]) -> Dict[str, str]:
+    prompt = f"""你是一位资深外贸翻译专家。请将下面这段准备发给海外客户（{lead.get('company_name')} · {lead.get('country')}）的外语商务邮件全文，准确自然地翻译成简体中文供外贸业务员审阅核对：
+
+「{foreign_text}」
+
+严格输出 JSON：
+{{
+  "chinese_text": "完整准确、通顺易懂的简体中文翻译"
+}}"""
+    return await call_gemini_json(prompt, temperature=0.2, thinking_level="medium")

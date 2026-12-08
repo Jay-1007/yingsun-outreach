@@ -1,27 +1,27 @@
 {
-  "version": "1.4.8",
+  "version": "1.4.9",
   "platform": "windows-x64",
   "build_date": "2026-12-08",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "全面加固防重复开发客户铁闸：1. 新增可注册主根域名归一化与公司法人后缀识别，彻底拦截子域名分站重复入库",
-    "2. 在自动发信与手动立即发送前增加最终一毫秒防重硬闸（核对 messages 出站流水、同邮箱、同企业邮后缀与同主域名历史记录，命中即熔断拦截），并彻底移除海关导入中嵌套锁"
+    "1. 修复客户回信自动预拟草稿落款错签成 Jay 的 Bug，改为严格使用收件发件邮箱真实归属人名（Jason/Kevin等）并自动纠偏历史草稿",
+    "2. 客户回信台全面升级为左右双栏中文对照排版（往来信与人工回复台均左栏中文/右栏外语），支持一键双向互译（中文转地道外语 / 外语译成中文），彻底告别外部翻译软件来回复制粘贴"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "f1d26435b8e4df2516c653a04c31e6b90cbe7a5d54cc2a0723b4ab59cd17f227",
+    "backend/ai_engine.py": "6acfd7e1f71b9f32407ce4c2ad6a2d74e7464625971e8bf48fa38bbce3a195bd",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "543cf553d7da5482164412bf1b2f4819d093e157e7c4d5477b084ba4a4458ce5",
+    "backend/database.py": "c212a4bff339855aff63fbc94bc1b6550d83ebaf5be17146b336af43337bb1aa",
     "backend/mailer.py": "bf710ebfe5244e6f6f72fdb47a77173ab6488bee80d09004f886c361d8647c8e",
-    "backend/main.py": "4593d2708be7751905ab52d305ee02d1b613e3f4ed3115aeb5f5b20f8b132603",
+    "backend/main.py": "519ce28ee3735763d0f9660fd3d44b625bc804114ce0fa7026a0c985082ee621",
     "backend/scraper.py": "d086c706f8fecf1b8e8e677676f569dd41d1863e06bff24ed1dc61eba82ffdf0",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "e0260b0df6e43842c9bed5b72269ee7a30dafd7432110db64b9e5a027850f2e5",
+    "backend/worker.py": "30580e26ff55435362a9be05df6a3d3b10c03226a9685de96dbd62b934bebb3d",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "7ca14f8188502992f26813f7a983c25c297b114fee3a27476d196ce4322304dd"
+    "frontend/index.html": "0e29986d53e8d43f6bf44a2f3858849f004b59b1104d2bdb75075a12a4207dbd"
   }
 }

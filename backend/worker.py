@@ -27,6 +27,7 @@ from .database import (
     update_settings,
 )
 from .mailer import (
+    derive_sender_person_from_email,
     fetch_recent_inbox_messages,
     is_customer_daytime,
     mark_account_temporary_error,
@@ -1005,15 +1006,23 @@ class AutopilotWorker:
                 body_cn = item["body"]
                 referral_em = ""
                 draft_reply = ""
+                draft_reply_cn = ""
+
+                acc_person = (acc.get("sender_person_name") or "").strip()
+                if not acc_person or acc_person.lower() == "auto":
+                    acc_person = derive_sender_person_from_email(acc.get("email", ""))
 
                 if get_setting("gemini_api_key", "").strip():
                     try:
-                        ai_rep = await analyze_incoming_reply(lead, product, item["subject"], item["body"])
+                        ai_rep = await analyze_incoming_reply(
+                            lead, product, item["subject"], item["body"], sender_person_name=acc_person
+                        )
                         intent = ai_rep.get("intent") or "interested"
                         summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
                         body_cn = ai_rep.get("body_cn") or item["body"]
                         referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
                         draft_reply = ai_rep.get("draft_reply_foreign") or ""
+                        draft_reply_cn = ai_rep.get("draft_reply_cn") or ""
                     except Exception:
                         pass
 
@@ -1022,13 +1031,13 @@ class AutopilotWorker:
                         """
                         INSERT INTO messages (
                             lead_id, account_id, direction, sender, recipient,
-                            subject, body_original, body_cn, ai_draft_reply,
+                            subject, body_original, body_cn, ai_draft_reply, ai_draft_reply_cn,
                             intent, extracted_referral_email, message_id_header, created_at
-                        ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             lead["id"], acc["id"], from_em, acc["email"],
-                            item["subject"], item["body"], body_cn, draft_reply,
+                            item["subject"], item["body"], body_cn, draft_reply, draft_reply_cn,
                             intent, referral_em, msg_id_hdr or f"local-{now_str()}-{from_em}", now_str(),
                         ),
                     )

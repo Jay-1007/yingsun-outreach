@@ -212,36 +212,42 @@ async def analyze_own_website(website_url: str) -> Dict[str, Any]:
 
 
 async def generate_localized_search_queries(
-    user_prompt: str, mode: str, product: Dict[str, Any], used_queries: Optional[List[str]] = None
+    user_prompt: str,
+    mode: str,
+    product: Dict[str, Any],
+    used_queries: Optional[List[str]] = None,
+    refill_context: str = "",
 ) -> Dict[str, Any]:
     """根据用户输入的中文拓客需求（如：帮我找10家巴西的客户），生成地道母语搜索词并识别目标数量，自动避开历史已用关键词"""
     countries_hint = ", ".join(product.get("target_countries_list") or ["巴西", "墨西哥", "德国", "波兰", "美国"])
     mode_desc = (
         "Google Maps 线下实体批发商/进口商/连锁百货仓储搜索词（格式：当地母语行业批发词 + 主要商业城市名，不加 -负向词）"
         if mode == "google_maps"
-        else "Google 全球网页搜索词（必须用目标国家的当地母语搜‘批发商/进口商/分销商’，如葡语 Atacadista/Importador、西语 Mayorista/Importadora、德语 Großhandel/Importeur、波兰语 Hurtownia，并在末尾加 -alibaba -amazon -temu -aliexpress -mercadolivre）"
+        else "Google 全球网页搜索词（必须用目标国家的当地母语搜‘批发商/进口商/分销商’，如葡语 Atacadista/Importador、西语 Mayorista/Importadora、德语 Großhandel/Importeur、波兰语 Hurtownia、阿语 جملة مستورد，并在末尾加 -alibaba -amazon -temu -aliexpress -mercadolivre）"
     )
 
     history_block = ""
     if used_queries:
-        sample_used = "\n".join(f"- {q}" for q in used_queries[:30])
+        sample_used = "\n".join(f"- {q}" for q in used_queries[:80])
         history_block = (
-            f"\n【⚠️ 以下搜索词近期已经用过，本次务必避开！请换用全新的细分产品词（如收纳篮/垃圾桶/医药盒/保鲜盒/塑料盆）、"
-            f"不同州或商业城市名（如巴西圣保罗/米纳斯/巴拉那/巴伊亚等）、或不同渠道词（distribuidora/atacado/importadora/bazar/utilidades）挖新客户】：\n"
+            f"\n【⚠️ 以下 {len(used_queries[:80])} 条搜索词之前已经用过，本次绝对不能重复！请换用全新的细分产品词（如收纳篮/垃圾桶/医药盒/保鲜盒/塑料盆/折叠箱）、"
+            f"不同州或不同二三线商业城市名、或不同渠道词（distribuidora/atacado/importadora/bazar/utilidades/importer/wholesaler）挖新客户】：\n"
             f"{sample_used}\n"
         )
+
+    refill_block = f"\n【🔥 接力补齐缺口任务说明】：{refill_context}\n" if refill_context else ""
 
     prompt = f"""你是一位精通全球小语种 B2B 搜索指令的外贸拓客专家。
 【我方产品】：{product.get('name')} ({product.get('category_en')})
 【产品卖点】：{product.get('selling_points')}
 【默认市场参考】：{countries_hint}
 【用户本次任务指令】：「{user_prompt}」
-【当前搜索模式】：{mode_desc}{history_block}
+【当前搜索模式】：{mode_desc}{history_block}{refill_block}
 
 要求：
-1. 若用户在指令中明确提到了国家（例如“巴西”），则只针对用户指定的国家生成当地母语搜索词（如巴西必须用纯正葡萄牙语搜塑料家居/日用百货进口商与批发商）；若用户未提具体国家，则按默认市场生成。
-2. 若用户在指令中提到了具体想找几家客户（例如“10家”、“50家”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
-3. 生成 6 到 8 条不同切入角度、不同细分品类或城市组合的高精准度母语搜索词，确保每天新搜都不与历史重复。
+1. 若用户在指令中明确提到了国家（例如“巴西”或“沙特阿拉伯”），则只针对用户指定的国家生成当地搜索词；特别是中东（沙特/阿联酋等）和欧洲大进口商往往官网为英文，补词时可按需混配几组『英文国家名 + 细分产品 + importer / distributor / wholesale』高精准英文词，扩大有效邮箱挖掘面！
+2. 若用户在指令中提到了具体想找几家客户（例如“10家”、“80家”、“50个”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
+3. 生成 6 到 8 条不同切入角度、不同细分品类或城市组合的高精准度搜索词，确保不与历史重复。
 严格输出 JSON：
 {{
   "target_lead_limit": 0,

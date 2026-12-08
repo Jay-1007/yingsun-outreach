@@ -1,6 +1,7 @@
 import asyncio
 import ctypes
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -44,6 +45,23 @@ from .scraper import (
     scrape_company_website,
     serper_google_search,
 )
+
+
+def _extract_target_limit_from_prompt(prompt_text: str) -> int:
+    """从中文指令中硬核兜底提取目标客户数（如 跑80家 / 再找59个），防止 AI 偶发返回 0 导致首轮跑完停工"""
+    txt = (prompt_text or "").strip()
+    if not txt:
+        return 0
+    action_matches = re.findall(
+        r"(?:再找|再跑|补跑|补充|追加|只跑|只要|找|跑|开发|来)\s*(\d{1,4})\s*(?:家|个|封|条|位|名)",
+        txt,
+    )
+    if action_matches:
+        return max(1, min(2000, int(action_matches[-1])))
+    any_matches = re.findall(r"(\d{1,4})\s*(?:家|个|封|条|位|名)", txt)
+    if any_matches:
+        return max(1, min(2000, int(any_matches[-1])))
+    return 0
 
 
 class AutopilotWorker:
@@ -219,13 +237,14 @@ class AutopilotWorker:
                     product["target_countries_list"] = []
 
         raw_q = json.loads(task.get("queries_json") or "[]")
+        regex_limit = _extract_target_limit_from_prompt(task.get("user_prompt", ""))
         if isinstance(raw_q, dict):
             queries = raw_q.get("queries") or []
-            target_limit = int(raw_q.get("target_lead_limit") or 0)
+            target_limit = max(int(raw_q.get("target_lead_limit") or 0), regex_limit)
             refill_round = int(raw_q.get("auto_refill_round") or 0)
         else:
             queries = raw_q
-            target_limit = 0
+            target_limit = regex_limit
             refill_round = 0
 
         def _collect_used_queries(cur_queries: list) -> list:
@@ -259,7 +278,7 @@ class AutopilotWorker:
             try:
                 q_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
                 queries = q_plan.get("queries") or []
-                target_limit = int(q_plan.get("target_lead_limit") or 0)
+                target_limit = max(int(q_plan.get("target_lead_limit") or 0), regex_limit)
             except Exception as exc:
                 add_log("拓客搜索", f"生成多语种搜索词失败: {exc}", "warn")
                 with get_conn() as conn:
@@ -299,17 +318,24 @@ class AutopilotWorker:
                 return False
 
         if idx >= len(queries):
-            # 若设了目标家数且尚有缺口，把手头已抓取的消化完后自动接力补词继续搜（最多续 5 轮），绝不半途卡死！
+            # 若设了目标家数且尚有缺口，把手头已抓取的消化完后自动接力补词继续搜（最多续 8 轮），绝不半途卡死！
             if target_limit > 0 and qualified_cnt < target_limit:
                 if pending_digest_cnt > 0:
                     return False
-                if refill_round < 5 and gemini_key:
-                    self.current_stage = f"已筛选 {qualified_cnt}/{target_limit} 家，正在自动续写新一轮本土搜索词补齐缺口..."
+                if refill_round < 8 and gemini_key:
+                    self.current_stage = f"已筛选 {qualified_cnt}/{target_limit} 家，正在自动续写第 {refill_round + 1} 轮全新搜索词补齐缺口..."
                     used_q_list = _collect_used_queries(queries)
                     seen_lower = {x.lower() for x in used_q_list}
                     refill_ok = False
+                    refill_hint = (
+                        f"上一轮搜词消化完毕，当前实筛 {qualified_cnt}/{target_limit} 家可用买家（还差 {target_limit - qualified_cnt} 家）。"
+                        f"这是第 {refill_round + 1} 轮接力补词：请务必换用全新的商业城市名、全新产品细分词，"
+                        f"如当地语言网址偏少或无公开邮箱居多，可穿插英文国际进口商采购词（如 国家名 + plastic houseware importer / wholesaler / distributor）！"
+                    )
                     try:
-                        refill_plan = await generate_localized_search_queries(task["user_prompt"], task["mode"], product, used_queries=used_q_list)
+                        refill_plan = await generate_localized_search_queries(
+                            task["user_prompt"], task["mode"], product, used_queries=used_q_list, refill_context=refill_hint
+                        )
                         more_qs = [
                             q_it for q_it in (refill_plan.get("queries") or [])
                             if (q_it.get("query") or "").strip().lower() not in seen_lower
@@ -339,6 +365,12 @@ class AutopilotWorker:
                         return False
             with get_conn() as conn:
                 conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
+            if target_limit > 0 and qualified_cnt < target_limit:
+                add_log(
+                    "拓客完成",
+                    f"已完成全部 {refill_round + 1} 轮多角度扩展搜客：在当前搜索条件下实得 {qualified_cnt}/{target_limit} 家有效买家（其余官网无公开邮箱或属同行已过滤），可换邻国或切换【Google 地图拓客】继续拓展",
+                    "info",
+                )
             return False
 
         q_obj = queries[idx]
@@ -353,26 +385,31 @@ class AutopilotWorker:
                 num=20,
                 start_page=1,
             )
-            # 若前 2 页搜出来的全是已开发过的老客户域名（去重后剩很少），自动往后深翻到第 3~4 页挖腰部新买家！
-            fresh_est = [
-                it for it in items
-                if it.get("domain") and not is_domain_or_company_duplicate(it["domain"], it.get("company_name", ""), int(task["product_id"]))
-            ]
-            if len(fresh_est) < 4 and task["mode"] == "google_web":
-                deeper = await serper_google_search(
-                    q_obj["query"],
-                    api_key=serper_key,
-                    mode="google_web",
-                    gl=q_obj["gl"],
-                    hl=q_obj["hl"],
-                    num=20,
-                    start_page=3,
+            # 若前 2 页搜出来的全是已开发过的老客户域名（去重后剩很少），自动往后深翻到第 3~4 页乃至 5~6 页挖腰部新买家！
+            def _count_fresh(cand_items: list) -> int:
+                return sum(
+                    1 for it in cand_items
+                    if it.get("domain") and not is_domain_or_company_duplicate(it["domain"], it.get("company_name", ""), int(task["product_id"]))
                 )
-                seen_doms = {x.get("domain") for x in items}
-                for d_it in deeper:
-                    if d_it.get("domain") and d_it["domain"] not in seen_doms:
-                        items.append(d_it)
-                        seen_doms.add(d_it["domain"])
+
+            if _count_fresh(items) < 6 and task["mode"] == "google_web":
+                for deep_start in (3, 5):
+                    deeper = await serper_google_search(
+                        q_obj["query"],
+                        api_key=serper_key,
+                        mode="google_web",
+                        gl=q_obj["gl"],
+                        hl=q_obj["hl"],
+                        num=20,
+                        start_page=deep_start,
+                    )
+                    seen_doms = {x.get("domain") for x in items}
+                    for d_it in deeper:
+                        if d_it.get("domain") and d_it["domain"] not in seen_doms:
+                            items.append(d_it)
+                            seen_doms.add(d_it["domain"])
+                    if _count_fresh(items) >= 6:
+                        break
         except Exception as exc:
             err_s = str(exc)
             add_log("拓客搜索", f"Serper 搜索提示 ({q_obj['query']}): {err_s}", "warn")

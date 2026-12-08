@@ -1,16 +1,15 @@
 {
-  "version": "1.4.6",
+  "version": "1.4.7",
   "platform": "windows-x64",
   "build_date": "2026-12-08",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "1. 主页【筛出精准买家】与【今日轮询已发开发信】卡片小字同步显示昨日新增买家与昨日已发封数",
-    "2. 加固邮件 SSL/TLS 连接容错：465 遇代理或网关 UNEXPECTED_EOF 中断时自动启用兼容模式与 587 STARTTLS 穿透重试，并发全测降至温和 2 并发并提供清晰中文排查指引"
+    "彻底加固大额搜客不提前停工：新增中文指令目标数正则兜底提取防 AI 返回0、补词去重记忆扩至80条并支持最多8轮换城市/混英语国际进口词接力补齐、网页深翻扩展至第5~6页，且穷尽时写入清晰复盘日志"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "a6e3e149233f18140910934f50d0ebd054bc185dd2b221e19033fc435de842f2",
+    "backend/ai_engine.py": "f1d26435b8e4df2516c653a04c31e6b90cbe7a5d54cc2a0723b4ab59cd17f227",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
@@ -19,7 +18,7 @@
     "backend/main.py": "6c188cb1916b7123d7c45ad2edf55ab50397be621bf972ac14b942067bc977ff",
     "backend/scraper.py": "d086c706f8fecf1b8e8e677676f569dd41d1863e06bff24ed1dc61eba82ffdf0",
     "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "e86b8c0e06e2b8b4fbb864e3efba4f2e9d661bbe5fcb375415eb55f18a3028a3",
+    "backend/worker.py": "ba5cd8af37c907c4a1a6d80f474bdf01781ca32574674b2f5f60a472fc26e375",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "7ca14f8188502992f26813f7a983c25c297b114fee3a27476d196ce4322304dd"

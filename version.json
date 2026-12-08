@@ -1,27 +1,29 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "platform": "windows-x64",
   "build_date": "2026-12-08",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "打开客户回信若右栏有外语草稿但左栏无中文时自动秒译中文对照",
-    "左栏打字停顿1秒免排队实时同步右栏地道外语，支持拼音输入法防误触及乱序拦截"
+    "新增智能代理自动探活、OpenSSL3防EOF及一键测试谷歌连通诊断",
+    "单国指令（如沙特）严禁英文SEO词、物理拦截中印阿等他国同行并100%硬锁当地母语开发信",
+    "客户回信与客户管理新增待回信独立队列，手工回复或标已处理后自动移出待办"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "eb597b71573739e484a1918bd57b2b21cd6fe570284bd4ca30436a60f6e03cdc",
+    "backend/ai_engine.py": "bf8e38d1a6a1aef139b9c1f480b32b7b9990e94b06025944c0c6fe6b97237ebd",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "c212a4bff339855aff63fbc94bc1b6550d83ebaf5be17146b336af43337bb1aa",
+    "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
     "backend/mailer.py": "bf710ebfe5244e6f6f72fdb47a77173ab6488bee80d09004f886c361d8647c8e",
-    "backend/main.py": "e473ec294d098db4ebf086336b4d206cf6d28ba5fcf29fa288a16bba74730c6a",
-    "backend/scraper.py": "d086c706f8fecf1b8e8e677676f569dd41d1863e06bff24ed1dc61eba82ffdf0",
-    "backend/updater.py": "1b6bdf1dcb38e0115bc9fa076548901fa524ecf6dd21596df259d8644c9c97b7",
-    "backend/worker.py": "30580e26ff55435362a9be05df6a3d3b10c03226a9685de96dbd62b934bebb3d",
+    "backend/main.py": "edb68b9b1d2d6efa74d58643defe61c8da47c5071e7e57c673f31539d566c74d",
+    "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
+    "backend/scraper.py": "9605c3219793667df7a241ecc39e123829d72903f724f26018855be8d6321b61",
+    "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
+    "backend/worker.py": "d385f6abe597d96ee7930746e10e265eb05f9a92a770ec420f57d019f26b80fa",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "cc7715af468c4a8bfc29514694d45fad9fd316ad5d4aac329094b87fd9caea33"
+    "frontend/index.html": "7dff32c9ac4295f4c574618fba779b2a18208838e7271812653079346c35bffe"
   }
 }

@@ -26,7 +26,7 @@ from .ai_engine import (
     translate_foreign_to_chinese,
 )
 from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
-from .crypto_store import encrypt_secret
+from .crypto_store import encrypt_secret, is_masked_placeholder
 from .customs import parse_customs_file
 from .database import (
     add_log,
@@ -53,8 +53,18 @@ from .mailer import (
     send_webhook_notification,
     verify_mail_account,
 )
+from .net_helper import diagnose_gemini_connection, reset_cached_route
 from .updater import apply_online_update, check_for_updates
 from .worker import worker
+
+
+def _need_reply_sql(alias: str = "leads") -> str:
+    """判定客户是否处于【待我方人工回复】状态：已回信 + 未手动标为已处理 + 最新一封非退信往来为客户来信(inbound)"""
+    return (
+        f"{alias}.status = 'replied' AND COALESCE({alias}.reply_handled, 0) = 0 "
+        f"AND COALESCE((SELECT msg.direction FROM messages msg WHERE msg.lead_id = {alias}.id "
+        f"AND COALESCE(msg.intent, '') != 'bounce' ORDER BY msg.id DESC LIMIT 1), 'inbound') = 'inbound'"
+    )
 
 
 _last_ui_ping_ts: float = 0.0
@@ -220,6 +230,16 @@ class UpdateApplyReq(BaseModel):
     download_zip_url: str
 
 
+class GeminiTestReq(BaseModel):
+    gemini_api_key: str = ""
+    primary_model: str = "gemini-4-hydrogen"
+    gemini_proxy: str = ""
+
+
+class MarkHandledReq(BaseModel):
+    handled: bool = True
+
+
 # ==================== 1. 概览与全局状态 ====================
 
 @app.get("/api/ping", include_in_schema=False)
@@ -292,8 +312,11 @@ async def api_overview():
         replied_total = conn.execute(
             "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied'"
         ).fetchone()["c"]
+        pending_replies = conn.execute(
+            f"SELECT COUNT(*) AS c FROM leads WHERE {_need_reply_sql('leads')}"
+        ).fetchone()["c"]
         unread_replies = conn.execute(
-            "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied' AND unread_reply = 1"
+            f"SELECT COUNT(*) AS c FROM leads WHERE {_need_reply_sql('leads')} AND unread_reply = 1"
         ).fetchone()["c"]
         sent_logs_total = conn.execute(
             "SELECT COUNT(*) AS c FROM messages m JOIN leads l ON m.lead_id = l.id WHERE m.direction = 'outbound' AND l.product_id = ?",
@@ -343,6 +366,7 @@ async def api_overview():
             "yesterday_sent_total": yesterday_sent_total,
             "online_accounts": len(enabled_accs),
             "replied_total": replied_total,
+            "pending_replies": pending_replies,
             "unread_replies": unread_replies,
             "sent_logs_total": sent_logs_total,
         },
@@ -1042,41 +1066,50 @@ async def api_list_leads(
 ):
     prod = get_active_product()
     pid = prod["id"]
-    sql = "SELECT * FROM leads WHERE product_id = ?"
+    need_sql = _need_reply_sql("l")
+    sql = f"SELECT l.*, (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply FROM leads l WHERE l.product_id = ?"
     params: List[Any] = [pid]
 
     if grade == "A":
-        sql += " AND grade = 'A'"
+        sql += " AND l.grade = 'A'"
     elif grade == "B":
-        sql += " AND grade = 'B'"
+        sql += " AND l.grade = 'B'"
+    elif grade == "NEED_REPLY":
+        sql += f" AND ({need_sql})"
     elif grade == "REPLIED":
-        sql += " AND (status = 'replied' OR (replied_at != '' AND status != 'blacklisted'))"
+        sql += " AND (l.status = 'replied' OR (l.replied_at != '' AND l.status != 'blacklisted'))"
         rf = (reply_filter or "").strip()
-        if rf == "ungraded":
-            sql += " AND COALESCE(manual_tier, '') = ''"
+        if rf == "need_reply":
+            sql += f" AND ({need_sql})"
+        elif rf == "handled":
+            sql += f" AND NOT ({need_sql})"
+        elif rf == "ungraded":
+            sql += " AND COALESCE(l.manual_tier, '') = ''"
         elif rf in ("S", "A", "B", "C"):
-            sql += " AND manual_tier = ?"
+            sql += " AND l.manual_tier = ?"
             params.append(rf)
         elif rf == "interested":
-            sql += " AND (reply_intent LIKE '%意向%' OR reply_intent LIKE '%询%' OR reply_intent LIKE '%目录%' OR lower(reply_intent) LIKE '%interested%')"
+            sql += " AND (l.reply_intent LIKE '%意向%' OR l.reply_intent LIKE '%询%' OR l.reply_intent LIKE '%目录%' OR lower(l.reply_intent) LIKE '%interested%')"
         elif rf == "referral":
-            sql += " AND (reply_intent LIKE '%转%' OR reply_intent LIKE '%引荐%' OR lower(reply_intent) LIKE '%referral%')"
+            sql += " AND (l.reply_intent LIKE '%转%' OR l.reply_intent LIKE '%引荐%' OR lower(l.reply_intent) LIKE '%referral%')"
         elif rf == "ooo":
-            sql += " AND (reply_intent LIKE '%休假%' OR lower(reply_intent) = 'ooo')"
+            sql += " AND (l.reply_intent LIKE '%休假%' OR lower(l.reply_intent) = 'ooo')"
     elif grade == "C":
-        sql += " AND (grade = 'C' OR status IN ('filtered', 'blacklisted'))"
+        sql += " AND (l.grade = 'C' OR l.status IN ('filtered', 'blacklisted'))"
     elif grade == "PENDING":
-        sql += " AND status IN ('customs_need_web', 'discovered', 'scraped')"
+        sql += " AND l.status IN ('customs_need_web', 'discovered', 'scraped')"
 
     if q.strip():
         like = f"%{q.strip()}%"
-        sql += " AND (company_name LIKE ? OR domain LIKE ? OR email LIKE ? OR country LIKE ?)"
+        sql += " AND (l.company_name LIKE ? OR l.domain LIKE ? OR l.email LIKE ? OR l.country LIKE ?)"
         params.extend([like, like, like, like])
 
-    if grade == "REPLIED":
-        sql += " ORDER BY CASE COALESCE(manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, replied_at DESC, id DESC LIMIT 250"
+    if grade == "NEED_REPLY":
+        sql += " ORDER BY l.replied_at DESC, l.id DESC LIMIT 250"
+    elif grade == "REPLIED":
+        sql += " ORDER BY need_reply DESC, CASE COALESCE(l.manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, l.replied_at DESC, l.id DESC LIMIT 250"
     else:
-        sql += " ORDER BY score DESC, id DESC LIMIT 250"
+        sql += " ORDER BY l.score DESC, l.id DESC LIMIT 250"
     with get_conn() as conn:
         items = rows_to_list(conn.execute(sql, params).fetchall())
     return {"leads": items}
@@ -1332,21 +1365,39 @@ async def api_list_sent_logs(
 
 @app.get("/api/inbox")
 async def api_list_inbox():
+    need_sql = _need_reply_sql("l")
     with get_conn() as conn:
         leads = rows_to_list(
             conn.execute(
-                """
+                f"""
                 SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
-                       p.name AS product_line_name, p.catalog_pdf_name
+                       p.name AS product_line_name, p.catalog_pdf_name,
+                       (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply
                 FROM leads l
                 LEFT JOIN mail_accounts m ON l.assigned_account_id = m.id
                 LEFT JOIN products p ON l.product_id = p.id
                 WHERE l.status = 'replied'
-                ORDER BY l.replied_at DESC, l.id DESC
+                ORDER BY need_reply DESC, l.replied_at DESC, l.id DESC
                 """
             ).fetchall()
         )
-    return {"threads": leads}
+    pending_cnt = sum(1 for x in leads if int(x.get("need_reply") or 0) == 1)
+    handled_cnt = len(leads) - pending_cnt
+    return {"threads": leads, "pending_count": pending_cnt, "handled_count": handled_cnt}
+
+
+@app.post("/api/inbox/{lead_id}/mark_handled")
+async def api_mark_inbox_handled(lead_id: int, req: MarkHandledReq):
+    val = 1 if req.handled else 0
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, company_name FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "会话不存在")
+        conn.execute(
+            "UPDATE leads SET reply_handled = ?, unread_reply = CASE WHEN ? = 1 THEN 0 ELSE unread_reply END WHERE id = ?",
+            (val, val, lead_id),
+        )
+    return {"ok": True, "handled": req.handled}
 
 
 @app.get("/api/inbox/{lead_id}/thread")
@@ -1355,9 +1406,10 @@ async def api_get_thread(lead_id: int):
         conn.execute("UPDATE leads SET unread_reply = 0 WHERE id = ?", (lead_id,))
         lead = row_to_dict(
             conn.execute(
-                """
+                f"""
                 SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
-                       p.name AS product_line_name, p.catalog_pdf_name, p.catalog_pdf_path
+                       p.name AS product_line_name, p.catalog_pdf_name, p.catalog_pdf_path,
+                       (CASE WHEN {_need_reply_sql('l')} THEN 1 ELSE 0 END) AS need_reply
                 FROM leads l
                 LEFT JOIN mail_accounts m ON l.assigned_account_id = m.id
                 LEFT JOIN products p ON l.product_id = p.id
@@ -1514,6 +1566,10 @@ async def api_send_manual_reply(
                     lead_id, acc["id"], acc["email"], to_email.strip(),
                     subj, render_account_placeholders(body_text, acc), body_cn.strip(), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
                 ),
+            )
+            conn.execute(
+                "UPDATE leads SET reply_handled = 1, unread_reply = 0, last_sent_at = ? WHERE id = ?",
+                (now_str(), lead_id),
             )
         add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")
         return {"ok": True, "via": acc["email"]}
@@ -1801,9 +1857,21 @@ async def api_get_settings():
 @app.post("/api/settings")
 async def api_save_settings(payload: Dict[str, Any]):
     update_settings(payload)
+    reset_cached_route()
     worker.sync_sleep_prevention()
     add_log("系统设置", "已保存接口密钥与运行参数设置", "info")
     return {"ok": True}
+
+
+@app.post("/api/settings/test_gemini")
+async def api_test_gemini_connection(req: GeminiTestReq):
+    raw_key = (req.gemini_api_key or "").strip()
+    if not raw_key or is_masked_placeholder(raw_key):
+        raw_key = get_setting("gemini_api_key", "").strip()
+    model_name = (req.primary_model or "").strip() or get_setting("primary_model", "gemini-4-hydrogen").strip()
+    proxy_cfg = (req.gemini_proxy or "").strip()
+    result = await diagnose_gemini_connection(raw_key, model_name=model_name, proxy_setting=proxy_cfg)
+    return result
 
 
 @app.post("/api/webhook/test")

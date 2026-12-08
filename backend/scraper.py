@@ -7,16 +7,38 @@ import dns.resolver
 import httpx
 from bs4 import BeautifulSoup
 
+from .database import get_setting
+from .net_helper import build_compatible_ssl_context, smart_http_request
+
 # 平台站与无效黄页域名黑名单（0 Token 直接跳过）
 PLATFORM_BLOCKLIST = {
     "alibaba.com", "1688.com", "aliexpress.com", "made-in-china.com", "globalsources.com",
-    "amazon.com", "amazon.de", "amazon.co.uk", "amazon.es", "amazon.fr", "amazon.pl", "amazon.com.mx",
+    "amazon.com", "amazon.de", "amazon.co.uk", "amazon.es", "amazon.fr", "amazon.pl", "amazon.com.mx", "amazon.sa", "amazon.ae",
     "temu.com", "ebay.com", "ebay.de", "etsy.com", "walmart.com", "allegro.pl", "mercadolibre.com.mx",
     "facebook.com", "instagram.com", "linkedin.com", "youtube.com", "pinterest.com", "pinterest.de",
-    "tiktok.com", "twitter.com", "x.com", "wikipedia.org", "yelp.com", "tripadvisor.com",
+    "tiktok.com", "twitter.com", "x.com", "wikipedia.org", "yelp.com", "tripadvisor.com", "archive.org",
     "europages.com", "europages.de", "kompass.com", "wlw.de", "gelbeseiten.de", "panoramafirm.pl",
     "paginasamarillas.es", "seccionamarilla.com.mx", "thomasnet.com", "indiamart.com", "ec21.com",
     "dhgate.com", "shein.com", "faire.com", "google.com", "apple.com", "microsoft.com",
+    "freshdi.com", "globalimporter.net", "go4worldbusiness.com", "tradekey.com", "tradeindia.com",
+    "exportersindia.com", "tradewheel.com", "ecplaza.net", "hktdc.com", "cantonfair.org.cn",
+    "diytrade.com", "yellowpages.com", "dnb.com", "zoominfo.com", "crunchbase.com",
+    "volza.com", "panjiva.com", "importgenius.com", "zauba.com", "tradeatlas.com", "noon.com",
+}
+
+# 强主权专属国别顶级域名（不含 .com/.net/.org/.co/.io/.ai 等国际通用后缀），用于防止单国任务混入他国公司
+STRICT_COUNTRY_CCTLDS: Dict[str, str] = {
+    ".sa": "沙特阿拉伯", ".ae": "阿联酋", ".qa": "卡塔尔", ".kw": "科威特", ".om": "阿曼", ".bh": "巴林",
+    ".eg": "埃及", ".jo": "约旦", ".lb": "黎巴嫩", ".tr": "土耳其", ".il": "以色列", ".ir": "伊朗",
+    ".pk": "巴基斯坦", ".in": "印度", ".bd": "孟加拉国", ".lk": "斯里兰卡",
+    ".cn": "中国", ".hk": "中国香港", ".tw": "中国台湾", ".jp": "日本", ".kr": "韩国",
+    ".vn": "越南", ".th": "泰国", ".id": "印尼", ".my": "马来西亚", ".sg": "新加坡", ".ph": "菲律宾",
+    ".au": "澳大利亚", ".nz": "新西兰", ".ru": "俄罗斯", ".by": "白俄罗斯", ".kz": "哈萨克斯坦",
+    ".de": "德国", ".pl": "波兰", ".fr": "法国", ".it": "意大利", ".es": "西班牙", ".nl": "荷兰",
+    ".uk": "英国", ".be": "比利时", ".ch": "瑞士", ".at": "奥地利", ".se": "瑞典", ".no": "挪威",
+    ".dk": "丹麦", ".fi": "芬兰", ".pt": "葡萄牙", ".cz": "捷克", ".ro": "罗马尼亚", ".hu": "匈牙利", ".gr": "希腊",
+    ".br": "巴西", ".mx": "墨西哥", ".cl": "智利", ".ar": "阿根廷", ".pe": "秘鲁", ".uy": "乌拉圭",
+    ".ca": "加拿大", ".us": "美国", ".za": "南非", ".ng": "尼日利亚", ".ke": "肯尼亚", ".ma": "摩洛哥",
 }
 
 FAKE_EMAIL_DOMAINS = {
@@ -134,20 +156,87 @@ def is_blocked_platform(url_or_domain: str) -> bool:
     return False
 
 
-def check_chinese_competitor_signals(text: str, custom_excludes: str = "") -> Optional[str]:
+def is_conflicting_country_cctld(domain_or_url: str, target_country: str) -> Optional[str]:
+    """
+    检查域名是否属于【其他国家】的专属国别顶级域名（例如沙特任务搜到 .in 印度 / .ae 阿联酋 / .cn 中国 / .tr 土耳其）。
+    命中冲突时返回对方国家中文名，否则返回 None。
+    """
+    tc = (target_country or "").strip()
+    if not tc:
+        return None
+    dom = extract_root_domain(domain_or_url)
+    if not dom or "." not in dom:
+        return None
+    tld = "." + dom.rsplit(".", 1)[-1].lower()
+    owner_country = STRICT_COUNTRY_CCTLDS.get(tld)
+    if not owner_country:
+        return None
+    if owner_country == tc or tc in owner_country or owner_country in tc:
+        return None
+    return owner_country
+
+
+def is_exporter_seo_article_or_competitor(url: str, title: str, snippet: str = "") -> Optional[str]:
+    """0-Token 拦截外贸出口同行专门写的英文 SEO 软文/博客（如 Manufacturer India for Saudi Arabia / How ... in Saudi Arabia）"""
+    u_low = (url or "").lower()
+    t_low = (title or "").lower()
+    blob = f"{t_low} {(snippet or '').lower()}"
+
+    if re.search(r"/(?:blog|blogs|news|article|articles|insights|post|posts|guides?)/", u_low):
+        if any(k in blob for k in ("manufacturer", "factory", "supplier", "exporter", "china", "india", "how ", "top 10", "best ")):
+            return "外贸同行英文SEO博客/软文页"
+
+    if re.search(r"\b(?:manufacturer|factory|exporter|supplier)\s+(?:in\s+)?(?:china|india|turkey|vietnam|pakistan)\b", blob):
+        return "中/印/土等国出口制造工厂SEO页"
+    if re.search(r"\b(?:china|chinese|indian|turkish)\s+(?:manufacturer|factory|supplier|exporter)\b", blob):
+        return "中/印/土等国出口制造工厂"
+    if re.search(r"\b(?:manufacturer|supplier|exporter)\s+(?:india|china|turkey)\s+for\b", blob):
+        return "他国出口制造工厂针对目标国的SEO页"
+    return None
+
+
+def check_chinese_competitor_signals(text: str, custom_excludes: str = "", phone_whatsapp: str = "") -> Optional[str]:
     """检测网页是否明显为中国出口同行或包含排除词，返回命中原因，未命中返回 None"""
     low = (text or "").lower()
+    ph = (phone_whatsapp or "").strip()
+
+    if re.search(r"(?:^|\D)(?:\+?86|0086)[\s.\-]*1[3-9]\d{9}(?:\D|$)", f"{ph} {low}"):
+        return "检测到中国大陆 +86 手机号"
+    if re.search(r"(?:^|\D)(?:\+?86|0086)[\s.\-]+(?:0?[1-9]\d{1,2}[\s.\-]?)?\d{7,8}(?:\D|$)", f"{ph} {low}"):
+        return "检测到 +86 中国电话区号"
+
     cn_signals = [
         ("+86-", "检测到 +86 中国电话区号"),
         ("+86 ", "检测到 +86 中国电话区号"),
-        ("yiwu ", "检测到义乌同行特征"),
-        ("qingdao ", "检测到青岛同行特征"),
-        ("ningbo ", "检测到宁波同行特征"),
-        ("taizhou ", "检测到台州同行特征"),
-        ("shenzhen ", "检测到深圳同行特征"),
+        ("0086-", "检测到 0086 中国电话区号"),
+        ("icp备", "检测到中国大陆 ICP 网站备案"),
+        ("公网安备", "检测到中国大陆公安备案"),
+        ("beian.miit.gov.cn", "检测到中国工信部备案链接"),
+        ("xiamen", "检测到厦门同行工厂地址"),
+        ("fujian", "检测到福建工厂地址"),
+        ("yiwu", "检测到义乌同行特征"),
+        ("qingdao", "检测到青岛同行特征"),
+        ("ningbo", "检测到宁波同行特征"),
+        ("taizhou", "检测到台州同行特征"),
+        ("wenzhou", "检测到温州同行特征"),
+        ("jinhua", "检测到金华同行特征"),
+        ("linyi", "检测到临沂同行特征"),
+        ("shenzhen", "检测到深圳同行特征"),
+        ("guangzhou", "检测到广州同行特征"),
+        ("dongguan", "检测到东莞同行特征"),
+        ("foshan", "检测到佛山同行特征"),
+        ("shantou", "检测到汕头同行特征"),
+        ("chaozhou", "检测到潮州同行特征"),
         ("zhejiang", "检测到浙江工厂地址"),
         ("guangdong", "检测到广东工厂地址"),
         ("shandong", "检测到山东工厂地址"),
+        ("jiangsu", "检测到江苏工厂地址"),
+        ("manufacturer in china", "检测到中国制造工厂自述"),
+        ("factory in china", "检测到中国工厂自述"),
+        ("china factory", "检测到中国工厂自述"),
+        ("china manufacturer", "检测到中国制造厂自述"),
+        ("leading manufacturer from china", "检测到中国出口工厂自述"),
+        ("based in china", "检测到总部位于中国"),
     ]
     for token, reason in cn_signals:
         if token in low:
@@ -352,7 +441,12 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
     contact_person = ""
     site_title = ""
 
-    async with httpx.AsyncClient(timeout=13.0, follow_redirects=True, verify=False, headers=headers) as client:
+    async with httpx.AsyncClient(
+        timeout=13.0,
+        follow_redirects=True,
+        verify=build_compatible_ssl_context(verify=False),
+        headers=headers,
+    ) as client:
         resp = None
         home_html = ""
         last_err = ""
@@ -475,72 +569,72 @@ async def serper_google_search(
     # Serper 免费账号强制要求单页 num <= 10，若传 15/20 会直接返回 400 Bad Request
     safe_num = 10
 
-    async with httpx.AsyncClient(timeout=18.0) as client:
-        if mode == "google_maps":
-            clean_map_q = _sanitize_query_for_serper_free_tier(query) or query
-            payload: Dict[str, Any] = {"q": clean_map_q, "gl": gl, "hl": hl}
-            if start_page > 1:
-                payload["page"] = start_page
-            resp = await client.post("https://google.serper.dev/places", headers=headers, json=payload)
+    proxy_cfg = get_setting("gemini_proxy", "").strip()
+    if mode == "google_maps":
+        clean_map_q = _sanitize_query_for_serper_free_tier(query) or query
+        payload: Dict[str, Any] = {"q": clean_map_q, "gl": gl, "hl": hl}
+        if start_page > 1:
+            payload["page"] = start_page
+        resp = await smart_http_request("POST", "https://google.serper.dev/places", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=payload)
+        if resp.status_code == 400:
+            resp = await smart_http_request("POST", "https://google.serper.dev/places", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json={"q": clean_map_q, "gl": gl})
+        resp.raise_for_status()
+        data = resp.json()
+        for item in data.get("places", []):
+            website = item.get("website") or ""
+            if not website or is_blocked_platform(website):
+                continue
+            results.append(
+                {
+                    "company_name": (item.get("title") or "").strip(),
+                    "website": website,
+                    "domain": extract_root_domain(website),
+                    "snippet": f"地图商家类别: {item.get('category', '')} | 地址: {item.get('address', '')}",
+                    "phone": item.get("phoneNumber") or "",
+                    "source": "google_maps",
+                }
+            )
+    else:
+        page_count = 2 if num > 10 else 1
+        active_q = query.strip()
+
+        for page_no in range(start_page, start_page + page_count):
+            payload = {"q": active_q, "gl": gl, "hl": hl, "num": safe_num}
+            if page_no > 1:
+                payload["page"] = page_no
+
+            resp = await smart_http_request("POST", "https://google.serper.dev/search", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=payload)
             if resp.status_code == 400:
-                resp = await client.post("https://google.serper.dev/places", headers=headers, json={"q": clean_map_q, "gl": gl})
+                # 免费账号拒绝了复杂语法（引号/排除符/翻页等），立即清洗为纯自然搜索词自动无感重试
+                fallback_q = _sanitize_query_for_serper_free_tier(active_q)
+                if not fallback_q:
+                    break
+                active_q = fallback_q
+                retry_payload: Dict[str, Any] = {"q": active_q, "gl": gl, "num": safe_num}
+                if page_no > 1:
+                    retry_payload["page"] = page_no
+                resp = await smart_http_request("POST", "https://google.serper.dev/search", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=retry_payload)
+
             resp.raise_for_status()
             data = resp.json()
-            for item in data.get("places", []):
-                website = item.get("website") or ""
-                if not website or is_blocked_platform(website):
+            for item in data.get("organic", []):
+                link = item.get("link") or ""
+                if not link or is_blocked_platform(link):
                     continue
+                dom = extract_root_domain(link)
+                if any(x["domain"] == dom for x in results):
+                    continue
+                title = (item.get("title") or dom).split(" - ")[0].split(" | ")[0].strip()
                 results.append(
                     {
-                        "company_name": (item.get("title") or "").strip(),
-                        "website": website,
-                        "domain": extract_root_domain(website),
-                        "snippet": f"地图商家类别: {item.get('category', '')} | 地址: {item.get('address', '')}",
-                        "phone": item.get("phoneNumber") or "",
-                        "source": "google_maps",
+                        "company_name": title[:100] or dom,
+                        "website": link,
+                        "domain": dom,
+                        "snippet": (item.get("snippet") or "").strip(),
+                        "phone": "",
+                        "source": "google_web",
                     }
                 )
-        else:
-            page_count = 2 if num > 10 else 1
-            active_q = query.strip()
-
-            for page_no in range(start_page, start_page + page_count):
-                payload = {"q": active_q, "gl": gl, "hl": hl, "num": safe_num}
-                if page_no > 1:
-                    payload["page"] = page_no
-
-                resp = await client.post("https://google.serper.dev/search", headers=headers, json=payload)
-                if resp.status_code == 400:
-                    # 免费账号拒绝了复杂语法（引号/排除符/翻页等），立即清洗为纯自然搜索词自动无感重试
-                    fallback_q = _sanitize_query_for_serper_free_tier(active_q)
-                    if not fallback_q:
-                        break
-                    active_q = fallback_q
-                    retry_payload: Dict[str, Any] = {"q": active_q, "gl": gl, "num": safe_num}
-                    if page_no > 1:
-                        retry_payload["page"] = page_no
-                    resp = await client.post("https://google.serper.dev/search", headers=headers, json=retry_payload)
-
-                resp.raise_for_status()
-                data = resp.json()
-                for item in data.get("organic", []):
-                    link = item.get("link") or ""
-                    if not link or is_blocked_platform(link):
-                        continue
-                    dom = extract_root_domain(link)
-                    if any(x["domain"] == dom for x in results):
-                        continue
-                    title = (item.get("title") or dom).split(" - ")[0].split(" | ")[0].strip()
-                    results.append(
-                        {
-                            "company_name": title[:100] or dom,
-                            "website": link,
-                            "domain": dom,
-                            "snippet": (item.get("snippet") or "").strip(),
-                            "phone": "",
-                            "source": "google_web",
-                        }
-                    )
     return results
 
 
@@ -558,21 +652,24 @@ async def deep_hunt_emails_via_google(
         f"{domain} email contact info",
     ]
     raw_found: List[str] = []
+    proxy_cfg = get_setting("gemini_proxy", "").strip()
 
     try:
-        async with httpx.AsyncClient(timeout=14.0) as client:
-            for q in queries_try:
-                resp = await client.post(
-                    "https://google.serper.dev/search",
-                    headers=headers,
-                    json={"q": q, "gl": gl, "num": 10},
-                )
-                if resp.status_code == 200:
-                    for item in resp.json().get("organic", []):
-                        blob = f"{item.get('title', '')} {item.get('snippet', '')}"
-                        raw_found.extend(extract_emails_from_html(blob))
-                if raw_found:
-                    break
+        for q in queries_try:
+            resp = await smart_http_request(
+                "POST",
+                "https://google.serper.dev/search",
+                proxy_setting=proxy_cfg,
+                timeout=14.0,
+                headers=headers,
+                json={"q": q, "gl": gl, "num": 10},
+            )
+            if resp.status_code == 200:
+                for item in resp.json().get("organic", []):
+                    blob = f"{item.get('title', '')} {item.get('snippet', '')}"
+                    raw_found.extend(extract_emails_from_html(blob))
+            if raw_found:
+                break
     except Exception:
         return []
 

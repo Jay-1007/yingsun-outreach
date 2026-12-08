@@ -13,6 +13,7 @@ import httpx
 
 from .config import APP_ROOT, get_local_version_info
 from .database import add_log, get_setting
+from .net_helper import smart_http_request
 
 DEFAULT_MANIFEST_URL = "https://raw.githubusercontent.com/Jay-1007/yingsun-outreach/main/version.json"
 FALLBACK_API_URL = "https://api.github.com/repos/Jay-1007/yingsun-outreach/contents/version.json"
@@ -54,21 +55,21 @@ async def _fetch_remote_manifest(manifest_url: str) -> Dict[str, Any]:
         raise ValueError("更新源必须为受信任的 GitHub HTTPS 地址")
 
     headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
-        # 优先通过无缓存的 GitHub Contents API 获取最新 version.json（避免 raw CDN 5分钟缓存延迟）
-        if "Jay-1007/yingsun-outreach" in manifest_url:
-            try:
-                api_resp = await client.get(FALLBACK_API_URL)
-                if api_resp.status_code == 200:
-                    meta = api_resp.json()
-                    raw_b64 = (meta.get("content") or "").replace("\n", "")
-                    return json.loads(base64.b64decode(raw_b64).decode("utf-8"))
-            except Exception:
-                pass
+    proxy_cfg = get_setting("gemini_proxy", "").strip()
+    # 优先通过无缓存的 GitHub Contents API 获取最新 version.json（避免 raw CDN 5分钟缓存延迟）
+    if "Jay-1007/yingsun-outreach" in manifest_url:
+        try:
+            api_resp = await smart_http_request("GET", FALLBACK_API_URL, proxy_setting=proxy_cfg, timeout=10.0, headers=headers)
+            if api_resp.status_code == 200:
+                meta = api_resp.json()
+                raw_b64 = (meta.get("content") or "").replace("\n", "")
+                return json.loads(base64.b64decode(raw_b64).decode("utf-8"))
+        except Exception:
+            pass
 
-        resp = await client.get(manifest_url)
-        resp.raise_for_status()
-        return resp.json()
+    resp = await smart_http_request("GET", manifest_url, proxy_setting=proxy_cfg, timeout=12.0, headers=headers)
+    resp.raise_for_status()
+    return resp.json()
 
 
 async def check_for_updates() -> Dict[str, Any]:
@@ -116,10 +117,10 @@ async def apply_online_update(download_zip_url: str) -> Tuple[bool, str]:
         if not expected_hashes:
             return False, "安全拦截：远程版本清单缺少 files_sha256 完整性哈希签名，已拒绝覆盖"
 
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            resp = await client.get(zip_url)
-            resp.raise_for_status()
-            zip_bytes = resp.content
+        proxy_cfg = get_setting("gemini_proxy", "").strip()
+        resp = await smart_http_request("GET", zip_url, proxy_setting=proxy_cfg, timeout=60.0)
+        resp.raise_for_status()
+        zip_bytes = resp.content
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)

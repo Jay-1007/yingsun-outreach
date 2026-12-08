@@ -9,11 +9,158 @@ import httpx
 
 from .config import COUNTRY_PROFILES
 from .database import add_log, get_setting
+from .net_helper import format_net_exception, smart_http_request
 from .scraper import scrape_company_website
 
 _rate_lock = asyncio.Lock()
 _last_call_ts: float = 0.0
 _quota_exhausted_models: Dict[str, str] = {}
+
+EXTRA_COUNTRY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "土耳其": {"gl": "tr", "hl": "tr", "lang": "土耳其语 (Türkçe)", "tz_offset": 3, "domain_hint": ".tr"},
+    "韩国": {"gl": "kr", "hl": "ko", "lang": "韩语 (한국어)", "tz_offset": 9, "domain_hint": ".kr"},
+    "越南": {"gl": "vn", "hl": "vi", "lang": "越南语 (Tiếng Việt)", "tz_offset": 7, "domain_hint": ".vn"},
+    "泰国": {"gl": "th", "hl": "th", "lang": "泰语 (ไทย)", "tz_offset": 7, "domain_hint": ".th"},
+    "印尼": {"gl": "id", "hl": "id", "lang": "印尼语 (Bahasa Indonesia)", "tz_offset": 7, "domain_hint": ".id"},
+    "马来西亚": {"gl": "my", "hl": "ms", "lang": "马来语/英语", "tz_offset": 8, "domain_hint": ".my"},
+    "卡塔尔": {"gl": "qa", "hl": "ar", "lang": "阿拉伯语 (العربية)", "tz_offset": 3, "domain_hint": ".qa"},
+    "科威特": {"gl": "kw", "hl": "ar", "lang": "阿拉伯语 (العربية)", "tz_offset": 3, "domain_hint": ".kw"},
+    "阿曼": {"gl": "om", "hl": "ar", "lang": "阿拉伯语 (العربية)", "tz_offset": 4, "domain_hint": ".om"},
+    "埃及": {"gl": "eg", "hl": "ar", "lang": "阿拉伯语 (العربية)", "tz_offset": 2, "domain_hint": ".eg"},
+}
+
+COUNTRY_ALIASES: Dict[str, str] = {
+    "沙特阿拉伯": "沙特阿拉伯",
+    "沙特": "沙特阿拉伯",
+    "阿联酋": "阿联酋",
+    "迪拜": "阿联酋",
+    "巴西": "巴西",
+    "墨西哥": "墨西哥",
+    "德国": "德国",
+    "波兰": "波兰",
+    "西班牙": "西班牙",
+    "法国": "法国",
+    "意大利": "意大利",
+    "荷兰": "荷兰",
+    "智利": "智利",
+    "哥伦比亚": "哥伦比亚",
+    "阿根廷": "阿根廷",
+    "秘鲁": "秘鲁",
+    "俄罗斯": "俄罗斯",
+    "日本": "日本",
+    "美国": "美国",
+    "英国": "英国",
+    "澳大利亚": "澳大利亚",
+    "澳洲": "澳大利亚",
+    "加拿大": "加拿大",
+    "土耳其": "土耳其",
+    "韩国": "韩国",
+    "越南": "越南",
+    "泰国": "泰国",
+    "印度尼西亚": "印尼",
+    "印尼": "印尼",
+    "马来西亚": "马来西亚",
+    "卡塔尔": "卡塔尔",
+    "科威特": "科威特",
+    "阿曼": "阿曼",
+    "埃及": "埃及",
+}
+
+
+def get_country_profile(country_cn: str) -> Dict[str, Any]:
+    c = (country_cn or "").strip()
+    if c in COUNTRY_PROFILES:
+        return COUNTRY_PROFILES[c]
+    if c in EXTRA_COUNTRY_PROFILES:
+        return EXTRA_COUNTRY_PROFILES[c]
+    canon = COUNTRY_ALIASES.get(c, "")
+    if canon:
+        return COUNTRY_PROFILES.get(canon) or EXTRA_COUNTRY_PROFILES.get(canon) or {}
+    return {}
+
+
+def extract_pinned_country_from_prompt(user_prompt: str) -> Optional[Dict[str, Any]]:
+    """
+    若用户在指令中明确指定了唯一目标国家（如「沙特阿拉伯」「巴西」「德国」），返回锁定的国家与当地官方母语配置。
+    """
+    text = (user_prompt or "").strip()
+    if not text:
+        return None
+    matched: List[str] = []
+    # 按别名长度从长到短匹配，避免子串重复
+    for alias in sorted(COUNTRY_ALIASES.keys(), key=len, reverse=True):
+        if alias in text:
+            canon = COUNTRY_ALIASES[alias]
+            if canon not in matched:
+                matched.append(canon)
+    if len(matched) != 1:
+        return None
+
+    canon_country = matched[0]
+    prof = get_country_profile(canon_country)
+    if not prof:
+        return None
+    force_en = bool(re.search(r"(用英语|用英文|写英语|写英文|英语开发信|英文开发信|英语版本|english\s+email)", text, re.IGNORECASE))
+    target_lang = "英语 (English)" if force_en else (prof.get("lang") or "英语 (English)")
+    return {
+        "country": canon_country,
+        "gl": prof.get("gl", "us"),
+        "hl": "en" if force_en else prof.get("hl", "en"),
+        "lang": target_lang,
+        "domain_hint": prof.get("domain_hint", ""),
+        "force_english": force_en,
+    }
+
+
+def is_country_matching_target(ai_country: str, expected_country: str) -> bool:
+    """校验 AI 识别出的真实国家是否与任务锁定的目标国家一致（拦截美国/印度/中国/阿联酋等跨国跑偏）"""
+    exp = (expected_country or "").strip()
+    if not exp:
+        return True
+    got = (ai_country or "").strip()
+    if not got:
+        return True
+
+    exp_canon = COUNTRY_ALIASES.get(exp, exp)
+    # 明确包含其他国家且开头不是目标国（例如“阿联酋（业务覆盖沙特等中东地区）”）必须判定为不匹配！
+    primary_part = re.split(r"[（(\[/、,，]", got)[0].strip()
+    primary_canon = COUNTRY_ALIASES.get(primary_part, primary_part)
+    if primary_canon == exp_canon or exp_canon in primary_part or primary_part in exp_canon:
+        return True
+    return False
+
+
+def verify_outreach_language_match(expected_lang: str, body_text: str, reported_lang: str = "") -> bool:
+    """校验生成的开发信正文是否真正符合目标国家的母语要求，严防沙特等非英语任务偷懒输出纯英文"""
+    exp = (expected_lang or "").strip()
+    body = (body_text or "").strip()
+    if not exp or not body:
+        return True
+    if "英语" in exp or "english" in exp.lower():
+        return True
+
+    if "阿拉伯语" in exp or "العربية" in exp:
+        return len(re.findall(r"[\u0600-\u06FF]", body)) >= 8
+    if "俄语" in exp:
+        return len(re.findall(r"[\u0400-\u04FF]", body)) >= 8
+    if "日语" in exp:
+        return len(re.findall(r"[\u3040-\u30FF]", body)) >= 5
+    if "韩语" in exp:
+        return len(re.findall(r"[\uAC00-\uD7AF]", body)) >= 5
+    if "泰语" in exp:
+        return len(re.findall(r"[\u0E00-\u0E7F]", body)) >= 8
+
+    # 拉丁语系非英语母语（葡/西/德/法/波/意/荷/土）：防止 AI 汇报成英语或输出明显纯英文口语
+    rep_low = (reported_lang or "").lower()
+    if rep_low in ("英语", "english", "美式英语", "英式英语"):
+        return False
+    if re.search(r"(?m)^(?:Hi|Hello|Dear)\s+\w+,", body) and re.search(
+        r"\b(?:I'm\s+\w+\s+from|direct factory in China|purchasing team|could you share|our factory catalog)\b",
+        body,
+        re.IGNORECASE,
+    ):
+        return False
+    return True
 
 
 def _extract_json(raw_text: str) -> Dict[str, Any]:
@@ -92,15 +239,26 @@ async def call_gemini_parts_json(
                     if elapsed < min_interval:
                         await asyncio.sleep(min_interval - elapsed)
                 req_payload = _build_payload(model_name, allow_thinking=use_thinking)
+                proxy_cfg = get_setting("gemini_proxy", "").strip()
                 try:
-                    async with httpx.AsyncClient(timeout=90.0) as client:
-                        resp = await client.post(url, json=req_payload)
+                    resp = await smart_http_request(
+                        "POST",
+                        url,
+                        proxy_setting=proxy_cfg,
+                        timeout=90.0,
+                        json=req_payload,
+                        on_route_healed=lambda route_lbl: add_log(
+                            "网络自愈",
+                            f"默认通道连接谷歌受阻，已自动切换至【{route_lbl}】恢复正常通信",
+                            "success",
+                        ),
+                    )
                     if not skip_rate_limit:
                         _last_call_ts = time.monotonic()
                 except Exception as exc:
                     if not skip_rate_limit:
                         _last_call_ts = time.monotonic()
-                    errors.append(f"{model_name} 网络超时/中断: {type(exc).__name__}")
+                    errors.append(f"{model_name} 网络超时/中断: {format_net_exception(exc)}")
                     await asyncio.sleep(2.0 if skip_rate_limit else 8.0 * (attempt + 1))
                     continue
 
@@ -253,27 +411,43 @@ async def generate_localized_search_queries(
 
     refill_block = f"\n【🔥 接力补齐缺口任务说明】：{refill_context}\n" if refill_context else ""
 
+    pinned = extract_pinned_country_from_prompt(user_prompt)
+    pinned_rule = ""
+    if pinned:
+        if pinned["force_english"]:
+            pinned_rule = (
+                f"\n【🔒 严格锁定目标国】：用户明确指定仅开发【{pinned['country']}】本土买家（gl={pinned['gl']}），"
+                f"所有搜索词均须限定在【{pinned['country']}】本土城市与公司，严禁混入阿联酋、美国、中国、印度等他国公司！"
+            )
+        else:
+            pinned_rule = (
+                f"\n【🔒 严格锁定单一目标国与当地母语（红线不可违背！）】：\n"
+                f"- 本次任务仅开发【{pinned['country']}】本土进口商/批发商/分销商，gl 必须严格为 \"{pinned['gl']}\"，country 必须严格为 \"{pinned['country']}\"，language 必须严格为 \"{pinned['lang']}\"！\n"
+                f"- **严禁生成纯英文搜索词**（用英文搜非英语国家会召回大量中国/印度/土耳其出口工厂的英文 SEO 软文广告页）！\n"
+                f"- 请 100% 使用地道【{pinned['lang']}】词汇搭配【{pinned['country']}】本土各大主要商业城市名（例如沙特必须用阿拉伯语搭配 الرياض 利雅得 / جدة 吉达 / الدمام 达曼 / مكة 麦加 / الخبر 胡拜尔 / القصيم 卡西姆 / أبها 艾卜哈 等城市与 جملة 批发 / مستورد 进口商 / موزع 分销商 / مؤسسة تجارية 贸易行 / شركة أدوات منزلية 家居用品公司），并在网页搜索词末尾加上 `-alibaba -amazon -temu -aliexpress -china -india` 过滤电商平台与中印出口商！"
+            )
+
     prompt = f"""你是一位精通全球小语种 B2B 搜索指令的外贸拓客专家。
 【我方产品】：{product.get('name')} ({product.get('category_en')})
 【产品卖点】：{product.get('selling_points')}
 【默认市场参考】：{countries_hint}
 【用户本次任务指令】：「{user_prompt}」
-【当前搜索模式】：{mode_desc}{history_block}{refill_block}
+【当前搜索模式】：{mode_desc}{pinned_rule}{history_block}{refill_block}
 
 要求：
-1. 若用户在指令中明确提到了国家（例如“巴西”或“沙特阿拉伯”），则只针对用户指定的国家生成当地搜索词；特别是中东（沙特/阿联酋等）和欧洲大进口商往往官网为英文，补词时可按需混配几组『英文国家名 + 细分产品 + importer / distributor / wholesale』高精准英文词，扩大有效邮箱挖掘面！
+1. 若用户在指令中明确提到了国家（例如“巴西”或“沙特阿拉伯”），则只针对用户指定的国家生成 100% 当地母语本土批发/进口商搜索词，绝不生成他国词汇或英文出口工厂词！
 2. 若用户在指令中提到了具体想找几家客户（例如“10家”、“80家”、“50个”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
-3. 生成 6 到 8 条不同切入角度、不同细分品类或城市组合的高精准度搜索词，确保不与历史重复。
+3. 生成 6 到 8 条不同切入角度、不同细分品类或本土商业城市组合的高精准度母语搜索词，确保不与历史重复。
 严格输出 JSON：
 {{
   "target_lead_limit": 0,
   "queries": [
     {{
-      "country": "国家中文名（如 巴西 / 德国 / 波兰 / 墨西哥 / 美国）",
-      "gl": "两位小写国别码（如 br / de / pl / mx / us / cl / es）",
-      "hl": "两位小写语言码（如 pt / de / pl / es / en）",
-      "language": "当地母语名称（如 葡萄牙语 / 德语 / 波兰语 / 西班牙语 / 英语）",
-      "query": "具体的搜索关键词字符串"
+      "country": "国家中文名（如 沙特阿拉伯 / 巴西 / 德国 / 波兰 / 墨西哥）",
+      "gl": "两位小写国别码（如 sa / br / de / pl / mx / us）",
+      "hl": "两位小写语言码（如 ar / pt / de / pl / es / en）",
+      "language": "当地母语名称（如 阿拉伯语 (العربية) / 葡萄牙语 / 德语 / 波兰语 / 西班牙语）",
+      "query": "具体的当地母语搜索关键词字符串"
     }}
   ]
 }}"""
@@ -282,19 +456,30 @@ async def generate_localized_search_queries(
     valid = []
     for q in queries[:8]:
         if q.get("query"):
-            country_cn = q.get("country") or "美国"
-            prof = COUNTRY_PROFILES.get(country_cn, {})
+            if pinned:
+                country_cn = pinned["country"]
+                gl_code = pinned["gl"]
+                hl_code = pinned["hl"]
+                lang_name = pinned["lang"]
+            else:
+                country_cn = q.get("country") or "美国"
+                prof = get_country_profile(country_cn)
+                gl_code = (q.get("gl") or prof.get("gl") or "us").lower()
+                hl_code = (q.get("hl") or prof.get("hl") or "en").lower()
+                lang_name = q.get("language") or prof.get("lang") or "英语"
             valid.append(
                 {
                     "country": country_cn,
-                    "gl": (q.get("gl") or prof.get("gl") or "us").lower(),
-                    "hl": (q.get("hl") or prof.get("hl") or "en").lower(),
-                    "language": q.get("language") or prof.get("lang") or "英语",
+                    "gl": gl_code,
+                    "hl": hl_code,
+                    "language": lang_name,
                     "query": q["query"].strip(),
                 }
             )
     return {
         "target_lead_limit": int(res.get("target_lead_limit") or 0),
+        "pinned_country": pinned["country"] if pinned else "",
+        "pinned_language": pinned["lang"] if pinned else "",
         "queries": valid,
     }
 
@@ -329,6 +514,22 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
         ),
     }.get(email_role, "")
 
+    target_country = (lead.get("country") or "").strip()
+    prof_target = get_country_profile(target_country)
+    expected_lang = (lead.get("language") or prof_target.get("lang") or "").strip()
+    country_strict_clause = (
+        f"\n- 【🚨 跨国跑偏一票否决（铁律）】：本次任务严格限定仅开发【{target_country}】本土企业！"
+        f"请仔细核对网站地址、电话区号、域名后缀与公司简介：如果该企业实际总部位于其他国家（例如中国、印度、土耳其、阿联酋、美国、英国等非【{target_country}】本土企业），哪怕它自称“产品出口或业务覆盖{target_country}/中东”，也必须无条件评为 \"C\" 级淘汰（并在 country 字段如实填其真实所在国如 中国/印度/阿联酋/美国）！"
+        if target_country
+        else ""
+    )
+    lang_strict_clause = (
+        f"【🚨 严格强制语言锁】：只要客户确属【{target_country}】本土买家且评为 A/B 级，邮件标题（subject）、第1封正文（body_foreign）及第2封跟进信（followup_body_foreign）必须 100% 使用【{expected_lang}】撰写！"
+        f"即使这家【{target_country}】本土买家的官网页面是英文（例如很多沙特/中东本土公司用英文官网），也严禁偷懒改写成英语，必须用纯正地道的【{expected_lang}】撰写开发信！"
+        if (target_country and expected_lang and "英语" not in expected_lang and "english" not in expected_lang.lower())
+        else "必须根据该客户所在国家使用地道口语化的当地商务母语（如沙特阿拉伯必须用阿拉伯语 العربية，巴西必须用自然亲切的巴西葡萄牙语 Português do Brasil，墨西哥/智利/西班牙用西班牙语，德国用德语，波兰用波兰语，美英用英语等）。"
+    )
+
     prompt = f"""你是一位拥有 15 年经验的实战派外贸 B2B 客户背调与多语种写信专家（极其反感生硬 AI 群发味，写的每一封信都像真人业务员随手写的工作邮件）。
 【我方当前独立业务线】：{product.get('name')} | 对外英文商号：{brand_name}（所在地：**中国源头出口工厂 / China Direct Factory**）
 【核心英文品类】：{product.get('category_en')}
@@ -340,24 +541,25 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 【待评估海外目标公司信息】：
 - 公司名称：{lead.get('company_name')}
 - 网站域名：{lead.get('domain')}
-- 国家参考：{lead.get('country') or '请根据网站内容和域名后缀识别'}
+- 目标国家要求：{target_country or '请根据网站内容和域名后缀识别'}
+- 要求发信语言：{expected_lang or '目标国家当地母语'}
 - 线索来源：{lead.get('source')} | 摘要：{lead.get('raw_snippet')}
 - 官网负责人姓名：{contact_person or '未知'}
 - 目标联系邮箱：{email} （初步角色：{email_role}）
 - 官网抓取正文摘要：
 {lead.get('site_summary') or '（请结合公司名与摘要判断）'}
 
-【严格分级标准（公司对口度 + 邮箱含金量双重考核！）】：
-- "A" 级（80~100分，双满分王炸）：必须同时满足 ① 公司确实是海外本土进口商/批发商/分销商/大型连锁买家；且 ② 当前目标联系邮箱（{email}，初步角色：{email_role}）确实属于『一手采购部 / 进口部 / 供应商管理 / 老板高管个人直属邮箱』（如 compras@, purchasing@, import@, einkauf@, fornecedores@, diretor@ 等）！
-- "B" 级（55~79分，对口潜力池 / 求引荐池）：① 公司业务非常对口，但当前只拿到了销售部（vendas@/sales@）、售后客服（sac@/atendimento@）或前台总机（info@/contato@）邮箱，尚未拿到一手采购邮箱（最高封顶只能给 B 级，绝不能给 A 级！）；或者 ② 公司属于本土自有工厂品牌/区域零售连锁，有贴牌补充潜力。
-- "C" 级（0~54分，淘汰不发信）：中国出口同行/工厂、国际物流货代、电商平台、完全不相关行业、纯个人博客小微店。
+【严格分级标准（公司对口度 + 国家归属 + 邮箱含金量三重考核！）】：
+- "A" 级（80~100分，双满分王炸）：必须同时满足 ① 公司确实是目标国家本土进口商/批发商/分销商/大型连锁买家；且 ② 当前目标联系邮箱（{email}，初步角色：{email_role}）确实属于『一手采购部 / 进口部 / 供应商管理 / 老板高管个人直属邮箱』（如 compras@, purchasing@, import@, einkauf@, fornecedores@, diretor@ 等）！
+- "B" 级（55~79分，对口潜力池 / 求引荐池）：① 公司确属目标国家本土对口买家，但当前只拿到了销售部（vendas@/sales@）、售后客服（sac@/atendimento@）或前台总机（info@/contato@）邮箱，尚未拿到一手采购邮箱（最高封顶只能给 B 级，绝不能给 A 级！）；或者 ② 公司属于目标国本土自有品牌商/区域零售连锁，有贴牌补充采购潜力。
+- "C" 级（0~54分，绝对淘汰不发信，邮件字段全留空字符串）：① **任何国家的生产制造出口同行工厂**（尤其是中国工厂、印度工厂、土耳其工厂、越南工厂等面向全球出口招代理的 Manufacturer / Factory / Exporter，或行业科普博客/文章页）；② 国际物流货代、B2B 撮合平台/黄页、政府/档案馆、完全不相关行业；③ **跨国跑偏企业**（不在本次指定的目标国家内）。{country_strict_clause}
 
-【写信铁律（仅当评为 A 或 B 级时生成邮件，C 级留空字符串）】：
-1. 语言选择：必须根据该客户所在国家使用地道口语化的当地商务母语（如巴西必须用自然亲切的巴西葡萄牙语 Português do Brasil，墨西哥/智利/西班牙用西班牙语，德国用德语，波兰用波兰语，美英用英语等）。
-2. 【标题必须一眼看懂】：标题严禁写成空洞的“简短联系/Breve contato”！必须在标题里自然点出**“中国工厂/直接供应 + 核心具体产品”**（例如巴西葡语：`Fábrica na China — Caixas organizadoras e potes (A/C Compras)` 或 `Catálogo de fábrica (China) — Utilidades Plásticas`），让收件人没点开前就知道我们是中国做什么的厂家。
+【写信铁律（仅当评为 A 或 B 级时生成邮件，C 级所有邮件字段必须严格输出空字符串 ""）】：
+1. 语言选择：{lang_strict_clause}
+2. 【标题必须一眼看懂】：标题严禁写成空洞的“简短联系/Breve contato”！必须在标题里自然点出**“中国工厂/直接供应 + 核心具体产品”**（例如沙特阿语：`مصنع في الصين — صناديق تخزين وحافظات طعام (لقسم المشتريات)`；巴西葡语：`Fábrica na China — Caixas organizadoras e potes (A/C Compras)`），让收件人没点开前就知道我们是中国做什么的厂家。
 3. 【极强真人感 + 必亮明中国工厂与主营】：
    - 正文前两句必须让客户一秒看懂两件事：① **我们是中国直供工厂**（绝不能含糊写成泛泛的“制造商”让老外以为你在当地）；② **我们具体生产什么产品**（比如塑料收纳箱、食品级密封保鲜盒、塑料垃圾桶等具体品名）。
-   - **全面禁止 AI 群发腔黑话**：禁止出现「怀着浓厚兴趣浏览了贵司 (vimos com interesse / visited with great interest)」「我们是领先供应商 (leading manufacturer)」「括号堆叠卖点 (OEM/FOB/PP/PET)」「公文官腔长难句」。改用真人业务员「我 (`I` / `Eu`)」的随和实在聊天口吻，短句为主。
+   - **全面禁止 AI 群发腔黑话**：禁止出现「怀着浓厚兴趣浏览了贵司 (vimos com interesse / visited with great interest)」「我们是领先供应商 (leading manufacturer)」「括号堆叠卖点 (OEM/FOB/PP/PET)」「公文官腔长难句」。改用真人业务员「我 (`I` / `Eu` / `أنا`)」的随和实在聊天口吻，短句为主。
    - 第1封纯文本防进垃圾箱，正文不要带 http:// 网址链接；末尾落款请使用上方提供的落款模板，保留 `{{SENDER_NAME}}` 和 `{{SENDER_TITLE}}` 占位符不要擅自替换成别人名字！
 4. 策略指令：{role_instruction}
 5. 【第1封严禁群发感】：第1封开发信（body_foreign 和 body_cn）只到落款结束为止，**绝对不要附带**“如不希望再收到此类邮件/退订/不再打扰”之类生硬客套免责声明，保持像真人业务员 1 对 1 手写发送的自然商务语气！
@@ -365,22 +567,58 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 
 请严格返回以下 JSON：
 {{
-  "country": "识别出的客户所在国家中文名（如 巴西 / 德国 / 波兰 / 墨西哥 / 美国）",
-  "language": "使用的当地母语名称（如 葡萄牙语 / 德语 / 波兰语 / 西班牙语 / 英语）",
+  "country": "如实识别出的该企业实际所在国家中文名（如 沙特阿拉伯 / 巴西 / 德国 / 中国 / 印度 / 阿联酋 / 美国）",
+  "language": "使用的当地母语名称（C级留空；A/B级必须填写实际使用的目标语言如 阿拉伯语 (العربية) / 葡萄牙语）",
   "grade": "A 或 B 或 C",
   "score": 88,
-  "grade_reason": "用一两句通俗中文说明这家公司主营什么、为什么评为该等级",
+  "grade_reason": "用一两句通俗中文说明这家公司位于哪国、主营什么、为什么评为该等级",
   "outreach_angle": "direct_pitch 或 referral_ask 或 general_route",
-  "subject": "当地母语邮件标题",
-  "body_foreign": "发给客户的完整当地母语第1封邮件正文（末尾含 {{SENDER_NAME}} 占位符落款，不含退订/免打扰声明）",
-  "subject_cn": "邮件标题的中文翻译",
-  "body_cn": "第1封邮件正文的中文对照翻译（不含退订/免打扰声明）",
-  "followup_body_foreign": "5天未回时的第2封简短母语跟进正文（落款后附温和自然人话版不打扰收尾）",
-  "followup_body_cn": "第2封跟进正文的中文翻译（含末尾温和人话版不打扰收尾）"
+  "subject": "当地母语邮件标题（C级留空）",
+  "body_foreign": "发给客户的完整当地母语第1封邮件正文（C级留空；末尾含 {{SENDER_NAME}} 占位符落款，不含退订/免打扰声明）",
+  "subject_cn": "邮件标题的中文翻译（C级留空）",
+  "body_cn": "第1封邮件正文的中文对照翻译（C级留空；不含退订/免打扰声明）",
+  "followup_body_foreign": "5天未回时的第2封简短母语跟进正文（C级留空；落款后附温和自然人话版不打扰收尾）",
+  "followup_body_cn": "第2封跟进正文的中文翻译（C级留空）"
 }}"""
 
     target_thinking = "high" if email_role == "buyer" else "medium"
-    return await call_gemini_json(prompt, temperature=0.4, thinking_level=target_thinking)
+    res = await call_gemini_json(prompt, temperature=0.4, thinking_level=target_thinking)
+
+    # 代码层终极语言保险：若确属目标国 A/B 级买家，但 AI 偷懒未按目标母语撰写（例如沙特客户却写了纯英文），立即自动改写成纯正母语！
+    res_grade = str(res.get("grade") or "C").upper().strip()
+    ai_country = (res.get("country") or "").strip()
+    if (
+        res_grade in ("A", "B")
+        and expected_lang
+        and is_country_matching_target(ai_country, target_country)
+        and (res.get("body_foreign") or "").strip()
+        and not verify_outreach_language_match(expected_lang, res.get("body_foreign", ""), res.get("language", ""))
+    ):
+        fix_prompt = f"""请将下面这封写给【{target_country}】客户的开发信标题、第1封正文和第2封跟进信，完整改写为纯正地道口语化的【{expected_lang}】（严禁保留英语正文！必须原样保留落款里的 {{SENDER_NAME}} 和 {{SENDER_TITLE}} 占位符与英文落款模板）。
+
+原标题：{res.get('subject', '')}
+原第1封正文：
+{res.get('body_foreign', '')}
+原第2封跟进正文：
+{res.get('followup_body_foreign', '')}
+
+严格输出 JSON：
+{{
+  "subject": "纯正【{expected_lang}】邮件标题",
+  "body_foreign": "纯正【{expected_lang}】第1封正文（末尾保留原落款模板与 {{SENDER_NAME}} 占位符）",
+  "followup_body_foreign": "纯正【{expected_lang}】第2封跟进正文（末尾保留 {{SENDER_NAME}} 占位符）"
+}}"""
+        try:
+            fixed = await call_gemini_json(fix_prompt, temperature=0.25, thinking_level="low", skip_rate_limit=True)
+            if fixed.get("body_foreign") and verify_outreach_language_match(expected_lang, fixed["body_foreign"], expected_lang):
+                res["subject"] = fixed.get("subject") or res.get("subject", "")
+                res["body_foreign"] = fixed["body_foreign"]
+                if fixed.get("followup_body_foreign"):
+                    res["followup_body_foreign"] = fixed["followup_body_foreign"]
+                res["language"] = expected_lang
+        except Exception:
+            pass
+    return res
 
 
 async def analyze_incoming_reply(

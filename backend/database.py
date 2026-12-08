@@ -173,6 +173,7 @@ def init_db() -> None:
                 unread_reply INTEGER DEFAULT 0,
                 manual_tier TEXT DEFAULT '',
                 manual_note TEXT DEFAULT '',
+                reply_handled INTEGER DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -215,6 +216,7 @@ def init_db() -> None:
         # 全空白洁净设置（不携带 Mac 端的任何密钥）
         default_settings = {
             "gemini_api_key": "",
+            "gemini_proxy": "",
             "primary_model": "gemini-4-hydrogen",
             "fallback_model": "gemini-3.8-flash",
             "ai_interval_seconds": "13",
@@ -236,6 +238,7 @@ def init_db() -> None:
         # 自动将历史存量明文密钥与邮箱密码原地升级为本机加密密文落盘
         _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
+        _ensure_column(conn, "leads", "reply_handled", "INTEGER DEFAULT 0")
         _ensure_column(conn, "messages", "ai_draft_reply_cn", "TEXT DEFAULT ''")
 
         for sk in SECRET_SETTING_KEYS:

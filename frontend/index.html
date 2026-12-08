@@ -572,7 +572,7 @@
           <div class="stat-box" style="cursor:pointer; border-color:#bfdbfe;" onclick="switchPage('inbox')">
             <div class="stat-label" style="color:var(--primary); font-weight:600;">收到客户回信 (待人工)</div>
             <div id="stReplies" class="stat-num">0</div>
-            <div class="stat-sub">回信立即停止群发并推送机器人</div>
+            <div id="stRepliesSub" class="stat-sub">回信立即停止群发并推送机器人</div>
           </div>
         </div>
 
@@ -634,6 +634,7 @@
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
               <button class="btn btn-primary" id="gtab-A" onclick="switchLeadGrade('A')" style="padding:5px 10px; font-size:12px;">A级 (真采购)</button>
               <button class="btn btn-secondary" id="gtab-B" onclick="switchLeadGrade('B')" style="padding:5px 10px; font-size:12px;">B级 (求引荐)</button>
+              <button class="btn btn-secondary" id="gtab-NEED_REPLY" onclick="switchLeadGrade('NEED_REPLY')" style="padding:5px 10px; font-size:12px; border-color:#fecaca; color:#b91c1c;">🔴 待回信 (<span class="gtabNeedReplyCount">0</span>)</button>
               <button class="btn btn-secondary" id="gtab-REPLIED" onclick="switchLeadGrade('REPLIED')" style="padding:5px 10px; font-size:12px;">✅ 已回信 (<span class="gtabRepliedCount">0</span>)</button>
               <button class="btn btn-secondary" id="gtab-PENDING" onclick="switchLeadGrade('PENDING')" style="padding:5px 10px; font-size:12px;">分析队列中</button>
               <button class="btn btn-secondary" id="gtab-C" onclick="switchLeadGrade('C')" style="padding:5px 10px; font-size:12px;">已淘汰</button>
@@ -646,6 +647,8 @@
               <span style="font-size:11.5px; color:var(--muted); white-space:nowrap;">按回复/情况筛选：</span>
               <select id="replySubFilter" class="input" onchange="selectedLeadId=null; loadLeadsList()" style="padding:5px 8px; font-size:12px; flex:1;">
                 <option value="">全部已回信客户</option>
+                <option value="need_reply">🔴 仅看待我方回复（未处理）</option>
+                <option value="handled">✅ 我方已回复 / 跟进中</option>
                 <option value="ungraded">⏳ 待人工二次评级（未分类）</option>
                 <option value="S">🔥 S级 · 大单重点客户</option>
                 <option value="A">⭐ A级 · 高意向洽谈</option>
@@ -687,10 +690,16 @@
 
       <!-- ==================== 5. 客户回信（人工介入台） ==================== -->
       <section id="page-inbox" class="page-split">
-        <div class="split-left" style="width:330px;">
-          <div style="padding:12px 14px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
-            <strong style="font-size:13px;">已回信客户列表</strong>
-            <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="manualPollInbox()">立即刷新收信</button>
+        <div class="split-left" style="width:340px;">
+          <div style="padding:12px 14px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="font-size:13px;">客户回信处理台</strong>
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="manualPollInbox()">立即刷新收信</button>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+              <button id="inboxTab-pending" class="btn btn-primary" style="padding:5px 8px; font-size:12px;" onclick="switchInboxTab('pending')">⏳ 待我回复 (<span id="inboxPendingCnt">0</span>)</button>
+              <button id="inboxTab-handled" class="btn btn-secondary" style="padding:5px 8px; font-size:12px;" onclick="switchInboxTab('handled')">✅ 已回/跟进中 (<span id="inboxHandledCnt">0</span>)</button>
+            </div>
           </div>
           <div id="inboxListScroll" class="list-scroll"></div>
         </div>
@@ -884,6 +893,14 @@
                   </div>
                 </div>
                 <div>
+                  <label class="label">网络代理（访问谷歌 AI / 搜索用；默认留空自动探活，强制直连填 direct，或填 http://127.0.0.1:7897）</label>
+                  <div style="display:flex; gap:8px;">
+                    <input id="setGeminiProxy" type="text" autocomplete="off" spellcheck="false" class="input" placeholder="留空自动探测系统与本机常见代理端口（7897 / 7890 / 10809 等）" />
+                    <button id="btnTestGemini" class="btn btn-secondary" style="white-space:nowrap;" onclick="testGeminiConnection()">⚡ 测试谷歌连通</button>
+                  </div>
+                  <div id="geminiTestResult" style="display:none; margin-top:6px; padding:8px 10px; border-radius:8px; font-size:12px; line-height:1.5;"></div>
+                </div>
+                <div>
                   <label class="label">Serper.dev 谷歌搜索免费 Key（本地加密存储，保存后仅回显脱敏掩码）</label>
                   <input id="setSerperKey" type="text" autocomplete="off" spellcheck="false" class="input" placeholder="粘贴 serper.dev 的 API Key（不改无需重填）" />
                 </div>
@@ -1063,14 +1080,18 @@
         document.getElementById('stSentToday').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap}`;
         const sentSubEl = document.getElementById('stSentSub');
         if (sentSubEl) sentSubEl.textContent = `昨日已发 ${data.stats.yesterday_sent_total || 0} 封 · 多邮箱错峰投递`;
-        document.getElementById('stReplies').textContent = data.stats.replied_total;
+        const pendingRep = (typeof data.stats.pending_replies === 'number') ? data.stats.pending_replies : (data.stats.replied_total || 0);
+        document.getElementById('stReplies').textContent = pendingRep;
+        const repSubEl = document.getElementById('stRepliesSub');
+        if (repSubEl) repSubEl.textContent = `累计已回信 ${data.stats.replied_total || 0} 家 · 手工回完自动移出待办`;
+        document.querySelectorAll('.gtabNeedReplyCount').forEach(el => { el.textContent = pendingRep; });
         document.querySelectorAll('.gtabRepliedCount').forEach(el => { el.textContent = data.stats.replied_total || 0; });
 
         document.getElementById('navLeadCount').textContent = data.stats.grade_ab;
         document.getElementById('navSentCount').textContent = data.stats.sent_logs_total || 0;
         const repBadge = document.getElementById('navReplyCount');
-        repBadge.textContent = data.stats.unread_replies > 0 ? `${data.stats.unread_replies} 新` : data.stats.replied_total;
-        repBadge.className = 'badge' + (data.stats.unread_replies > 0 ? ' unread' : '');
+        repBadge.textContent = pendingRep > 0 ? `${pendingRep} 待回` : '0';
+        repBadge.className = 'badge' + (pendingRep > 0 ? ' unread' : '');
 
         // 日志流
         const logBox = document.getElementById('logContainer');
@@ -1295,9 +1316,18 @@
     function switchLeadGrade(g) {
       currentLeadGrade = g;
       selectedLeadId = null;
-      ['A', 'B', 'REPLIED', 'PENDING', 'C'].forEach(k => {
+      ['A', 'B', 'NEED_REPLY', 'REPLIED', 'PENDING', 'C'].forEach(k => {
         const btn = document.getElementById('gtab-' + k);
-        if (btn) btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
+        if (btn) {
+          btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
+          if (k === 'NEED_REPLY' && k !== g) {
+            btn.style.borderColor = '#fecaca';
+            btn.style.color = '#b91c1c';
+          } else if (k === 'NEED_REPLY') {
+            btn.style.borderColor = '';
+            btn.style.color = '';
+          }
+        }
       });
       const rBar = document.getElementById('replyFilterBar');
       if (rBar) rBar.style.display = (g === 'REPLIED') ? 'flex' : 'none';
@@ -1343,9 +1373,15 @@
         box.innerHTML = window._currentLeads.map(l => {
           const roleText = l.email_role === 'colleague' ? '同事求引荐' : (l.email_role === 'buyer' ? '采购/老板' : '公用邮箱');
           const tierPill = manualTierBadgeMap[l.manual_tier] || `<span class="pill ${l.grade === 'A' ? 'pill-green' : 'pill-blue'}">${escapeHtml(l.country || '海外')} · ${l.grade}级</span>`;
-          const subLine = (currentLeadGrade === 'REPLIED' && l.reply_intent)
+          const subLine = ((currentLeadGrade === 'REPLIED' || currentLeadGrade === 'NEED_REPLY') && l.reply_intent)
             ? `💬 回信意图：${escapeHtml(l.reply_intent)}${l.manual_note ? ' · 备注：' + escapeHtml(l.manual_note) : ''}`
             : escapeHtml(l.grade_reason || l.raw_snippet || l.domain);
+          const stLabel = l.status === 'replied'
+            ? (l.need_reply ? '🔴 待我方回复' : '✅ 已回复跟进')
+            : (statusLabelMap[l.status] || l.status);
+          const stColor = l.status === 'replied'
+            ? (l.need_reply ? '#dc2626' : 'var(--success)')
+            : 'var(--primary)';
           return `<div class="list-item ${l.id === selectedLeadId ? 'active' : ''}" onclick="selectLeadItem(${l.id})">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
               <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(l.company_name)}</strong>
@@ -1356,7 +1392,7 @@
             </div>
             <div style="display:flex; justify-content:space-between; margin-top:6px; font-size:11.5px; color:var(--muted);">
               <span style="font-family:monospace;">${escapeHtml(l.email || l.domain)} (${roleText})</span>
-              <span style="color:${l.status === 'replied' ? 'var(--success)' : 'var(--primary)'}; font-weight:${l.status === 'replied' ? '600' : '500'};">${statusLabelMap[l.status] || l.status}</span>
+              <span style="color:${stColor}; font-weight:${l.status === 'replied' ? '600' : '500'};">${stLabel}</span>
             </div>
           </div>`;
         }).join('');
@@ -1418,7 +1454,7 @@
               </div>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
-              ${l.status === 'replied' ? `<button class="btn btn-primary" style="background:var(--success); border-color:var(--success);" onclick="switchPage('inbox')">💬 去回信台沟通</button>` : ''}
+              ${l.status === 'replied' ? `<button class="btn btn-primary" style="background:${l.need_reply ? '#dc2626' : 'var(--success)'}; border-color:${l.need_reply ? '#dc2626' : 'var(--success)'};" onclick="jumpToInboxLead(${l.id}, ${l.need_reply ? 1 : 0})">${l.need_reply ? '💬 立即去回信台回复' : '💬 查看往来对话'}</button>` : ''}
               ${l.status === 'standby_b' ? `<button class="btn btn-secondary" onclick="moveBToQueue(${l.id})">加入自动发信队列</button>` : ''}
               ${l.body_foreign && l.email ? (
                 ['sent_1', 'sent_2', 'replied'].includes(l.status)
@@ -1684,33 +1720,100 @@
       }
     }
 
+    let currentInboxTab = 'pending';
+    window._allInboxThreads = [];
+
+    function switchInboxTab(tab) {
+      currentInboxTab = (tab === 'handled') ? 'handled' : 'pending';
+      const pBtn = document.getElementById('inboxTab-pending');
+      const hBtn = document.getElementById('inboxTab-handled');
+      if (pBtn) pBtn.className = 'btn ' + (currentInboxTab === 'pending' ? 'btn-primary' : 'btn-secondary');
+      if (hBtn) hBtn.className = 'btn ' + (currentInboxTab === 'handled' ? 'btn-primary' : 'btn-secondary');
+      selectedInboxLeadId = null;
+      renderInboxThreadList();
+    }
+
+    async function jumpToInboxLead(leadId, isNeedReply) {
+      currentInboxTab = isNeedReply ? 'pending' : 'handled';
+      const pBtn = document.getElementById('inboxTab-pending');
+      const hBtn = document.getElementById('inboxTab-handled');
+      if (pBtn) pBtn.className = 'btn ' + (currentInboxTab === 'pending' ? 'btn-primary' : 'btn-secondary');
+      if (hBtn) hBtn.className = 'btn ' + (currentInboxTab === 'handled' ? 'btn-primary' : 'btn-secondary');
+      selectedInboxLeadId = leadId;
+      switchPage('inbox');
+      await loadInboxThreads();
+      openInboxThread(leadId);
+    }
+
+    function renderInboxThreadList() {
+      const all = window._allInboxThreads || [];
+      const list = all.filter(t => currentInboxTab === 'pending' ? !!t.need_reply : !t.need_reply);
+      const box = document.getElementById('inboxListScroll');
+      if (!box) return;
+      if (list.length === 0) {
+        box.innerHTML = currentInboxTab === 'pending'
+          ? `<div style="padding:36px 16px; text-align:center; color:#15803d; line-height:1.6;">🎉 当前所有客户回信均已回复处理完毕！<br/><span style="font-size:12px; color:var(--muted);">可切换到「✅ 已回/跟进中」查阅历史记录</span></div>`
+          : `<div style="padding:32px 16px; text-align:center; color:var(--muted);">暂无已回复归档的客户记录</div>`;
+        if (!selectedInboxLeadId) {
+          const pane = document.getElementById('inboxDetailPane');
+          if (pane) {
+            pane.innerHTML = `<div style="color:var(--muted); padding:44px; text-align:center; line-height:1.7;">${
+              currentInboxTab === 'pending'
+                ? '🎉 太棒了！待我方回复的客户队列已全部清空。<br/>有新客户回信（或老客户再次回复）时，会自动跳回这里并推送提醒。'
+                : '在左侧点击任意已回复客户，查看完整双语邮件往来或继续补发报价单。'
+            }</div>`;
+          }
+        }
+        return;
+      }
+
+      box.innerHTML = list.map(t => `
+        <div class="list-item ${t.id === selectedInboxLeadId ? 'active' : ''}" onclick="openInboxThread(${t.id})">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <strong style="font-size:13px;">${t.need_reply ? '🔴 ' : '✅ '}${escapeHtml(t.company_name)}</strong>
+            <span style="font-size:11px; color:var(--muted); white-space:nowrap;">${escapeHtml(t.country || '')}</span>
+          </div>
+          <div style="margin-top:4px; display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+            <span class="pill pill-blue">${escapeHtml(t.reply_intent || '客户已回信')}</span>
+            ${t.need_reply ? '<span class="pill" style="background:#fef2f2; color:#b91c1c;">待回复</span>' : '<span class="pill pill-green">已回复</span>'}
+          </div>
+          <div style="margin-top:6px; font-size:11px; color:var(--muted); font-family:monospace;">
+            收件号：${escapeHtml(t.via_account_email || '')}
+          </div>
+        </div>
+      `).join('');
+
+      if (!selectedInboxLeadId || !list.some(x => x.id === selectedInboxLeadId)) {
+        openInboxThread(list[0].id);
+      }
+    }
+
     async function loadInboxThreads() {
       try {
         const data = await apiJson('/api/inbox');
-        const threads = data.threads || [];
-        const box = document.getElementById('inboxListScroll');
-        if (threads.length === 0) {
-          box.innerHTML = `<div style="padding:32px 16px; text-align:center; color:var(--muted);">目前还没有收到客户回信</div>`;
-          return;
-        }
-        box.innerHTML = threads.map(t => `
-          <div class="list-item ${t.id === selectedInboxLeadId ? 'active' : ''}" onclick="openInboxThread(${t.id})">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <strong style="font-size:13px;">${t.unread_reply ? '🔴 ' : ''}${escapeHtml(t.company_name)}</strong>
-              <span style="font-size:11px; color:var(--muted);">${escapeHtml(t.country || '')}</span>
-            </div>
-            <div style="margin-top:4px;"><span class="pill pill-blue">${escapeHtml(t.reply_intent || '客户已回信')}</span></div>
-            <div style="margin-top:6px; font-size:11px; color:var(--muted); font-family:monospace;">
-              收件号：${escapeHtml(t.via_account_email || '')}
-            </div>
-          </div>
-        `).join('');
-
-        if (!selectedInboxLeadId && threads.length > 0) {
-          openInboxThread(threads[0].id);
-        }
+        window._allInboxThreads = data.threads || [];
+        const pEl = document.getElementById('inboxPendingCnt');
+        const hEl = document.getElementById('inboxHandledCnt');
+        if (pEl) pEl.textContent = data.pending_count ?? window._allInboxThreads.filter(x => x.need_reply).length;
+        if (hEl) hEl.textContent = data.handled_count ?? window._allInboxThreads.filter(x => !x.need_reply).length;
+        renderInboxThreadList();
       } catch (e) {
         console.error(e);
+      }
+    }
+
+    async function toggleInboxHandled(leadId, handled) {
+      try {
+        await apiJson(`/api/inbox/${leadId}/mark_handled`, {
+          method: 'POST',
+          body: JSON.stringify({ handled: !!handled })
+        });
+        showToast(handled ? '已标为已处理，已从待回信列表移出！' : '已移回「待我回复」列表');
+        selectedInboxLeadId = null;
+        await loadInboxThreads();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
       }
     }
 
@@ -1748,10 +1851,21 @@
         }).join('');
 
         document.getElementById('inboxDetailPane').innerHTML = `
-          <div style="margin-bottom:12px;">
-            <strong style="font-size:16px;">${escapeHtml(lead.company_name)} (${escapeHtml(lead.country || '')})</strong>
-            <div style="font-size:12px; color:var(--muted); margin-top:3px;">
-              系统已自动停止群发跟进 · 锁定使用原邮箱 <strong>${escapeHtml(lead.via_account_email || '默认邮箱')}</strong>（落款人：<strong>${escapeHtml(viaPerson)}</strong>）回复
+          <div style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:16px;">${escapeHtml(lead.company_name)} (${escapeHtml(lead.country || '')})</strong>
+                ${lead.need_reply ? '<span class="pill" style="background:#fef2f2; color:#b91c1c; font-weight:700;">🔴 待我方回复</span>' : '<span class="pill pill-green" style="font-weight:700;">✅ 我方已回复 / 已处理</span>'}
+              </div>
+              <div style="font-size:12px; color:var(--muted); margin-top:3px;">
+                系统已自动停止群发跟进 · 锁定使用原邮箱 <strong>${escapeHtml(lead.via_account_email || '默认邮箱')}</strong>（落款人：<strong>${escapeHtml(viaPerson)}</strong>）回复
+              </div>
+            </div>
+            <div style="display:flex; gap:6px;">
+              ${lead.need_reply
+                ? `<button class="btn btn-secondary" style="font-size:12px;" onclick="toggleInboxHandled(${lead.id}, true)">✓ 无需回复 · 标为已处理</button>`
+                : `<button class="btn btn-secondary" style="font-size:12px;" onclick="toggleInboxHandled(${lead.id}, false)">↩ 移回待回复</button>`
+              }
             </div>
           </div>
 
@@ -1985,8 +2099,10 @@
         const resp = await fetch(`/api/inbox/${leadId}/reply`, { method: 'POST', body: fd });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || '发送失败');
-        showToast('人工回复已成功发出！');
-        openInboxThread(leadId);
+        showToast('人工回复已成功发出！该客户已自动从「待我回复」移入「已回/跟进中」');
+        selectedInboxLeadId = (currentInboxTab === 'pending') ? null : leadId;
+        await loadInboxThreads();
+        refreshOverview();
       } catch (e) {
         showToast(e.message, true);
       }
@@ -2128,6 +2244,8 @@
         document.getElementById('setGeminiKey').value = s.gemini_api_key || '';
         document.getElementById('setPrimaryModel').value = s.primary_model || 'gemini-4-hydrogen';
         document.getElementById('setAiInterval').value = s.ai_interval_seconds || '13';
+        const pxEl = document.getElementById('setGeminiProxy');
+        if (pxEl) pxEl.value = s.gemini_proxy || '';
         document.getElementById('setSerperKey').value = s.serper_api_key || '';
         document.getElementById('setPreventSleep').checked = s.prevent_sleep !== '0';
         document.getElementById('setRespectTz').checked = s.respect_timezone !== '0';
@@ -2402,6 +2520,7 @@
         gemini_api_key: document.getElementById('setGeminiKey').value.trim(),
         primary_model: document.getElementById('setPrimaryModel').value.trim() || 'gemini-4-hydrogen',
         ai_interval_seconds: document.getElementById('setAiInterval').value.trim() || '13',
+        gemini_proxy: (document.getElementById('setGeminiProxy')?.value || '').trim(),
         serper_api_key: document.getElementById('setSerperKey').value.trim(),
         prevent_sleep: document.getElementById('setPreventSleep').checked ? '1' : '0',
         respect_timezone: document.getElementById('setRespectTz').checked ? '1' : '0',
@@ -2415,6 +2534,49 @@
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
+      }
+    }
+
+    async function testGeminiConnection() {
+      const btn = document.getElementById('btnTestGemini');
+      const box = document.getElementById('geminiTestResult');
+      if (btn) { btn.disabled = true; btn.textContent = '诊断连通中...'; }
+      if (box) {
+        box.style.display = 'block';
+        box.style.background = '#f1f5f9';
+        box.style.color = '#334155';
+        box.textContent = '正在探测系统代理与本机活跃代理端口，并实测访问 Google Gemini API...';
+      }
+      try {
+        const res = await apiJson('/api/settings/test_gemini', {
+          method: 'POST',
+          body: JSON.stringify({
+            gemini_api_key: document.getElementById('setGeminiKey').value.trim(),
+            primary_model: document.getElementById('setPrimaryModel').value.trim() || 'gemini-4-hydrogen',
+            gemini_proxy: (document.getElementById('setGeminiProxy')?.value || '').trim()
+          })
+        });
+        if (box) {
+          box.style.display = 'block';
+          box.style.background = res.ok ? '#f0fdf4' : '#fef2f2';
+          box.style.color = res.ok ? '#166534' : '#991b1b';
+          const sysInfo = `系统代理：${res.system_proxy || '未开启'} | 本机探测活跃端口：${(res.local_proxies && res.local_proxies.length) ? res.local_proxies.join(', ') : '无'}`;
+          box.innerHTML = `<div style="font-weight:600;">${escapeHtml(res.message || '')}</div><div style="margin-top:3px; opacity:0.85; font-size:11.5px;">${escapeHtml(sysInfo)}</div>`;
+        }
+        const pxEl = document.getElementById('setGeminiProxy');
+        if (res.ok && res.recommended_proxy && pxEl && !pxEl.value.trim()) {
+          pxEl.value = res.recommended_proxy;
+          showToast(`已自动识别可用代理 ${res.recommended_proxy} 并填入输入框，请点击右下角「保存全部设置」固化`);
+        }
+      } catch (e) {
+        if (box) {
+          box.style.display = 'block';
+          box.style.background = '#fef2f2';
+          box.style.color = '#991b1b';
+          box.textContent = '诊断请求异常：' + e.message;
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '⚡ 测试谷歌连通'; }
       }
     }
 

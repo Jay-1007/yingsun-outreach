@@ -1845,11 +1845,28 @@
         const targetToEmail = lastInbound.extracted_referral_email || lastInbound.sender || lead.email;
 
         const viaPerson = lead.via_person_name || derivePersonJs(lead.via_account_email || '') || 'Jay';
+        const viaAccLow = (lead.via_account_email || '').trim().toLowerCase();
+        const targetToLow = (targetToEmail || '').trim().toLowerCase();
+        const ccCandSet = new Set();
+        const addCcCand = (addr) => {
+          const clean = (addr || '').trim();
+          const low = clean.toLowerCase();
+          if (clean && low.includes('@') && low !== targetToLow && low !== viaAccLow && !low.endsWith('@yingsunplastics.com')) {
+            ccCandSet.add(clean);
+          }
+        };
+        if (lastInbound.sender) addCcCand(lastInbound.sender);
+        if (lead.email) addCcCand(lead.email);
+        const bodyMatches = (lastInbound.body_original || '').match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}/g) || [];
+        bodyMatches.forEach(addCcCand);
+        const suggestedCcList = Array.from(ccCandSet).slice(0, 4);
+
         const msgHtml = msgs.map(m => {
           const isIn = m.direction === 'inbound';
+          const outHeader = `📤 我方发出 (${escapeHtml(m.sender)}${m.recipient ? ' → ' + escapeHtml(m.recipient) : ''})`;
           return `<div class="card" style="margin-bottom:10px; border-left:4px solid ${isIn ? 'var(--primary)' : '#94a3b8'};">
-            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:8px;">
-              <span>${isIn ? '📩 客户来信 (' + escapeHtml(m.sender) + ')' : '📤 我方发出 (' + escapeHtml(m.sender) + ')'}</span>
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+              <span>${isIn ? '📩 客户来信 (' + escapeHtml(m.sender) + ')' : outHeader}</span>
               <span>${escapeHtml(m.created_at)}</span>
             </div>
             <div class="dual-mail-grid" style="gap:10px;">
@@ -1900,15 +1917,25 @@
                 <button id="btnTransToForeign" class="btn btn-primary" style="font-size:12px;" onclick="translateReplyDraft(${lead.id})">✨ 左侧中文一键转客户母语 →</button>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
               <div>
-                <label class="label">收件人邮箱</label>
+                <label class="label">收件人邮箱 (To)</label>
                 <input id="repToEmail" class="input" value="${escapeHtml(targetToEmail)}" />
               </div>
               <div>
-                <label class="label">回复标题</label>
-                <input id="repSubject" dir="auto" class="input" value="${escapeHtml(lastInbound.subject || lead.subject || '')}" />
+                <label class="label">抄送邮箱 (CC，选填，多个用逗号/分号隔开)</label>
+                <input id="repCcEmails" class="input" placeholder="如：manager@company.com, boss@company.com" />
               </div>
+            </div>
+            ${suggestedCcList.length ? `
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:8px; font-size:11.5px; color:var(--muted);">
+                <span>快捷填入抄送：</span>
+                ${suggestedCcList.map(em => `<button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:11px; font-family:monospace;" onclick="appendCcEmail('${escapeHtml(em).replace(/'/g, "\\'")}')">+ ${escapeHtml(em)}</button>`).join('')}
+              </div>
+            ` : ''}
+            <div style="margin-bottom:10px;">
+              <label class="label">回复标题</label>
+              <input id="repSubject" dir="auto" class="input" value="${escapeHtml(lastInbound.subject || lead.subject || '')}" />
             </div>
             <div class="dual-mail-grid" style="gap:10px;">
               <div>
@@ -2099,9 +2126,22 @@
       }
     }
 
+    function appendCcEmail(emailAddr) {
+      const inp = document.getElementById('repCcEmails');
+      if (!inp || !emailAddr) return;
+      const parts = inp.value.split(/[,，;；、\s]+/).map(s => s.trim()).filter(Boolean);
+      if (!parts.some(p => p.toLowerCase() === emailAddr.toLowerCase())) {
+        parts.push(emailAddr);
+        inp.value = parts.join(', ');
+      }
+      inp.focus();
+    }
+
     async function sendManualReply(leadId) {
       const fd = new FormData();
       fd.append('to_email', document.getElementById('repToEmail').value.trim());
+      const ccEl = document.getElementById('repCcEmails');
+      if (ccEl) fd.append('cc_emails', ccEl.value.trim());
       fd.append('subject', document.getElementById('repSubject').value.trim());
       fd.append('body_text', document.getElementById('repBodyBox').value);
       const cnBox = document.getElementById('repChineseBox');

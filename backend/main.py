@@ -49,6 +49,7 @@ from .mailer import (
     clean_app_password,
     derive_sender_person_from_email,
     extract_custom_sender_domain,
+    parse_email_address_list,
     render_account_placeholders,
     reset_daily_counters_if_needed,
     send_email_via_account,
@@ -1541,12 +1542,23 @@ async def api_translate_reply(lead_id: int, req: TranslateReq):
 async def api_send_manual_reply(
     lead_id: int,
     to_email: str = Form(...),
+    cc_emails: str = Form(""),
     subject: str = Form(...),
     body_text: str = Form(...),
     body_cn: str = Form(""),
     use_default_catalog: str = Form("0"),
     attachment: Optional[UploadFile] = File(None),
 ):
+    to_list = parse_email_address_list(to_email)
+    if not to_list:
+        raise HTTPException(400, "收件人邮箱格式无效，请检查后重试")
+    raw_cc = (cc_emails or "").strip()
+    cc_list = parse_email_address_list(raw_cc) if raw_cc else []
+    if raw_cc and not cc_list:
+        raise HTTPException(400, "抄送邮箱格式无效，请填写正确的邮箱地址（多个可用逗号或分号分隔）")
+    to_lower_set = {x.lower() for x in to_list}
+    cc_list = [c for c in cc_list if c.lower() not in to_lower_set]
+
     async with _get_lead_lock(lead_id):
         with get_conn() as conn:
             lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
@@ -1589,15 +1601,17 @@ async def api_send_manual_reply(
         try:
             msg_id = await send_email_via_account(
                 acc,
-                to_email=to_email.strip(),
+                to_email=", ".join(to_list),
                 subject=subj,
                 body_text=body_text,
                 in_reply_to=reply_hdr,
                 attachment_paths=att_paths,
+                cc_emails=cc_list,
             )
         except Exception as exc:
             raise HTTPException(500, f"回复邮件发送失败: {exc}")
 
+        recipient_display = ", ".join(to_list) + (f" (抄送: {', '.join(cc_list)})" if cc_list else "")
         with get_conn() as conn:
             conn.execute(
                 """
@@ -1607,7 +1621,7 @@ async def api_send_manual_reply(
                 ) VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    lead_id, acc["id"], acc["email"], to_email.strip(),
+                    lead_id, acc["id"], acc["email"], recipient_display,
                     subj, render_account_placeholders(body_text, acc), body_cn.strip(), json.dumps(att_names, ensure_ascii=False), msg_id, now_str(),
                 ),
             )
@@ -1615,8 +1629,10 @@ async def api_send_manual_reply(
                 "UPDATE leads SET reply_handled = 1, unread_reply = 0, last_sent_at = ? WHERE id = ?",
                 (now_str(), lead_id),
             )
-        add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}" + (f" (附: {', '.join(att_names)})" if att_names else ""), "success")
-        return {"ok": True, "via": acc["email"]}
+        cc_log = f" (抄送: {', '.join(cc_list)})" if cc_list else ""
+        att_log = f" (附: {', '.join(att_names)})" if att_names else ""
+        add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}{cc_log}{att_log}", "success")
+        return {"ok": True, "via": acc["email"], "cc": cc_list}
 
 
 # ==================== 7. 多邮箱池、系统设置与在线更新 ====================

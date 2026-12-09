@@ -297,6 +297,24 @@ def _smtp_execute(
     raise last_exc
 
 
+def parse_email_address_list(raw: str) -> List[str]:
+    """解析逗号/分号/顿号/空格/换行分隔的多个邮箱地址，去重并返回规范化列表"""
+    if not raw:
+        return []
+    tokens = re.split(r"[,，;；、\s]+", str(raw).strip())
+    out: List[str] = []
+    seen = set()
+    for tok in tokens:
+        t = tok.strip().strip("<>\"'()")
+        if not t:
+            continue
+        low = t.lower()
+        if "@" in t and "." in t.split("@", 1)[1] and low not in seen:
+            seen.add(low)
+            out.append(t)
+    return out
+
+
 def _send_smtp_sync(
     account: Dict[str, Any],
     to_email: str,
@@ -304,6 +322,7 @@ def _send_smtp_sync(
     body_text: str,
     in_reply_to: str = "",
     attachment_paths: Optional[List[Path]] = None,
+    cc_emails: Optional[List[str]] = None,
 ) -> str:
     sender_email = account["email"].strip()
     sender_name = (account.get("display_name") or "").strip()
@@ -314,9 +333,21 @@ def _send_smtp_sync(
     domain_part = sender_email.split("@")[-1] if "@" in sender_email else "gmail.com"
     msg_id = make_msgid(domain=domain_part)
 
+    to_list = parse_email_address_list(to_email)
+    if not to_list:
+        to_list = [to_email.strip()]
+    to_lower_set = {x.lower() for x in to_list}
+    cc_list: List[str] = []
+    for raw_cc in (cc_emails or []):
+        for addr in parse_email_address_list(raw_cc):
+            if addr.lower() not in to_lower_set and addr.lower() not in {c.lower() for c in cc_list}:
+                cc_list.append(addr)
+
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender_email)) if sender_name else sender_email
-    msg["To"] = to_email.strip()
+    msg["To"] = ", ".join(to_list)
+    if cc_list:
+        msg["Cc"] = ", ".join(cc_list)
     msg["Subject"] = subject.strip()
     msg["Message-ID"] = msg_id
     if in_reply_to:
@@ -338,8 +369,16 @@ def _send_smtp_sync(
                 filename=p.name,
             )
 
+    all_rcpts = to_list + cc_list
     try:
-        _smtp_execute(host, port, sender_email, pwd, 25, lambda s: s.send_message(msg))
+        _smtp_execute(
+            host,
+            port,
+            sender_email,
+            pwd,
+            25,
+            lambda s: s.send_message(msg, from_addr=sender_email, to_addrs=all_rcpts),
+        )
     except Exception as exc:
         raise RuntimeError(_format_mail_conn_error("SMTP 发信失败", exc)) from exc
 
@@ -353,11 +392,12 @@ async def send_email_via_account(
     body_text: str,
     in_reply_to: str = "",
     attachment_paths: Optional[List[Path]] = None,
+    cc_emails: Optional[List[str]] = None,
 ) -> str:
     rendered_body = render_account_placeholders(body_text, account)
     rendered_subj = render_account_placeholders(subject, account)
     msg_id = await asyncio.to_thread(
-        _send_smtp_sync, account, to_email, rendered_subj, rendered_body, in_reply_to, attachment_paths
+        _send_smtp_sync, account, to_email, rendered_subj, rendered_body, in_reply_to, attachment_paths, cc_emails
     )
     with get_conn() as conn:
         conn.execute(

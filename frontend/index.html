@@ -632,6 +632,7 @@
         <div class="split-left">
           <div style="padding:12px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              <button class="btn btn-secondary" id="gtab-TODAY" onclick="switchLeadGrade('TODAY')" style="padding:5px 10px; font-size:12px; border-color:#bfdbfe; color:#1d4ed8;">📅 今日开发 (<span class="gtabTodayCount">0</span>)</button>
               <button class="btn btn-primary" id="gtab-A" onclick="switchLeadGrade('A')" style="padding:5px 10px; font-size:12px;">A级 (真采购)</button>
               <button class="btn btn-secondary" id="gtab-B" onclick="switchLeadGrade('B')" style="padding:5px 10px; font-size:12px;">B级 (求引荐)</button>
               <button class="btn btn-secondary" id="gtab-NEED_REPLY" onclick="switchLeadGrade('NEED_REPLY')" style="padding:5px 10px; font-size:12px; border-color:#fecaca; color:#b91c1c;">🔴 待回信 (<span class="gtabNeedReplyCount">0</span>)</button>
@@ -1087,6 +1088,7 @@
         document.getElementById('stReplies').textContent = pendingRep;
         const repSubEl = document.getElementById('stRepliesSub');
         if (repSubEl) repSubEl.textContent = `累计已回信 ${data.stats.replied_total || 0} 家 · 手工回完自动移出待办`;
+        document.querySelectorAll('.gtabTodayCount').forEach(el => { el.textContent = data.stats.today_developed || 0; });
         document.querySelectorAll('.gtabNeedReplyCount').forEach(el => { el.textContent = pendingRep; });
         document.querySelectorAll('.gtabRepliedCount').forEach(el => { el.textContent = data.stats.replied_total || 0; });
 
@@ -1319,14 +1321,17 @@
     function switchLeadGrade(g) {
       currentLeadGrade = g;
       selectedLeadId = null;
-      ['A', 'B', 'NEED_REPLY', 'REPLIED', 'PENDING', 'C'].forEach(k => {
+      ['TODAY', 'A', 'B', 'NEED_REPLY', 'REPLIED', 'PENDING', 'C'].forEach(k => {
         const btn = document.getElementById('gtab-' + k);
         if (btn) {
           btn.className = 'btn ' + (k === g ? 'btn-primary' : 'btn-secondary');
           if (k === 'NEED_REPLY' && k !== g) {
             btn.style.borderColor = '#fecaca';
             btn.style.color = '#b91c1c';
-          } else if (k === 'NEED_REPLY') {
+          } else if (k === 'TODAY' && k !== g) {
+            btn.style.borderColor = '#bfdbfe';
+            btn.style.color = '#1d4ed8';
+          } else if (k === 'NEED_REPLY' || k === 'TODAY') {
             btn.style.borderColor = '';
             btn.style.color = '';
           }

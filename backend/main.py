@@ -324,6 +324,11 @@ async def api_overview():
             "SELECT COUNT(*) AS c FROM messages m JOIN leads l ON m.lead_id = l.id WHERE m.direction = 'outbound' AND l.product_id = ?",
             (pid,),
         ).fetchone()["c"]
+        today_s = today_str()
+        today_developed = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade IN ('A', 'B') AND (substr(created_at, 1, 10) = ? OR substr(last_sent_at, 1, 10) = ?)",
+            (pid, today_s, today_s),
+        ).fetchone()["c"]
         yday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
         yesterday_ab = conn.execute(
             "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND grade IN ('A', 'B') AND substr(created_at, 1, 10) = ?",
@@ -366,6 +371,7 @@ async def api_overview():
             "daily_cap": daily_cap_sum,
             "yesterday_ab": yesterday_ab,
             "yesterday_sent_total": yesterday_sent_total,
+            "today_developed": today_developed,
             "online_accounts": len(enabled_accs),
             "replied_total": replied_total,
             "pending_replies": pending_replies,
@@ -1093,7 +1099,11 @@ async def api_list_leads(
     sql = f"SELECT l.*, (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply FROM leads l WHERE l.product_id = ?"
     params: List[Any] = [pid]
 
-    if grade == "A":
+    if grade == "TODAY":
+        today_s = today_str()
+        sql += " AND l.grade IN ('A', 'B') AND (substr(l.created_at, 1, 10) = ? OR substr(l.last_sent_at, 1, 10) = ?)"
+        params.extend([today_s, today_s])
+    elif grade == "A":
         sql += " AND l.grade = 'A'"
     elif grade == "B":
         sql += " AND l.grade = 'B'"
@@ -1131,7 +1141,9 @@ async def api_list_leads(
         sql += " AND (l.company_name LIKE ? OR l.domain LIKE ? OR l.email LIKE ? OR l.country LIKE ?)"
         params.extend([like, like, like, like])
 
-    if grade == "NEED_REPLY":
+    if grade == "TODAY":
+        sql += " ORDER BY COALESCE(NULLIF(l.last_sent_at, ''), l.created_at) DESC, l.id DESC LIMIT 250"
+    elif grade == "NEED_REPLY":
         sql += " ORDER BY l.replied_at DESC, l.id DESC LIMIT 250"
     elif grade == "REPLIED":
         sql += " ORDER BY need_reply DESC, CASE COALESCE(l.manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, l.replied_at DESC, l.id DESC LIMIT 250"

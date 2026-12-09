@@ -42,8 +42,12 @@ STRICT_COUNTRY_CCTLDS: Dict[str, str] = {
 }
 
 FAKE_EMAIL_DOMAINS = {
-    "sentry.io", "sentry-next.wixpress.com", "wixpress.com", "example.com", "domain.com",
-    "yourdomain.com", "email.com", "yoursite.com", "test.com", "cloudflare.com", "wordpress.org",
+    "sentry.io", "sentry-next.wixpress.com", "sentry.wixpress.com", "wixpress.com",
+    "example.com", "example.org", "example.net", "mail.example.com",
+    "domain.com", "domainname.com", "yourdomain.com", "yourwebsite.com", "website.com", "site.com",
+    "company.com", "yourcompany.com", "companyname.com", "business.com",
+    "email.com", "myemail.com", "sample.com", "placeholder.com", "yoursite.com",
+    "test.com", "testmail.com", "abc.com", "xyz.com", "cloudflare.com", "wordpress.org",
 }
 
 INVALID_EMAIL_PREFIXES = (
@@ -57,6 +61,9 @@ INVALID_EMAIL_PREFIXES = (
 
 INVALID_EMAIL_EXACT_LOCALS = {
     "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "sac_lgpd", "jobs", "vagas", "presse", "press", "legal",
+    "name", "yourname", "your.name", "username", "user", "email", "youremail",
+    "john.doe", "johndoe", "jane.doe", "janedoe", "placeholder", "example", "sample", "test", "demo",
+    "firstname", "lastname", "first.last",
 }
 
 INVALID_EMAIL_CONTAINS = (

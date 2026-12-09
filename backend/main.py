@@ -22,6 +22,8 @@ from .ai_engine import (
     analyze_own_website,
     analyze_product_catalog_media,
     evaluate_and_write_outreach,
+    extract_pinned_country_from_prompt,
+    is_country_matching_target,
     translate_chinese_to_customer_lang,
     translate_foreign_to_chinese,
 )
@@ -900,6 +902,10 @@ async def api_start_search_task(req: TaskStartReq):
     if not prompt_txt:
         raise HTTPException(400, "请输入拓客需求描述")
 
+    pinned = extract_pinned_country_from_prompt(prompt_txt)
+    pinned_country = pinned["country"] if pinned else ""
+    paused_other_cnt = 0
+
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -909,12 +915,28 @@ async def api_start_search_task(req: TaskStartReq):
             (prod["id"], req.mode, prompt_txt, now_str()),
         )
         tid = cur.lastrowid
+        # 若新任务锁定了单一国家（如沙特阿拉伯），自动暂缓数据库里其他国家遗留的待发第1封队列（如历史巴西线索），彻底杜绝混发与撞客！
+        if pinned_country:
+            q_rows = conn.execute(
+                "SELECT id, country FROM leads WHERE product_id = ? AND status = 'queued'",
+                (prod["id"],),
+            ).fetchall()
+            other_ids = [
+                r["id"] for r in q_rows
+                if (r["country"] or "").strip() and not is_country_matching_target(r["country"], pinned_country)
+            ]
+            for oid in other_ids:
+                conn.execute("UPDATE leads SET status = 'standby_b' WHERE id = ?", (oid,))
+            paused_other_cnt = len(other_ids)
 
-    update_settings({"autopilot_enabled": "1"})
+    update_settings({"autopilot_enabled": "1", "active_target_country": pinned_country})
     worker.sync_sleep_prevention()
     mode_cn = "Google 地图拓客" if req.mode == "google_maps" else "Google 全球拓客"
     add_log("启动任务", f"【{prod['name']}】新建{mode_cn}任务：{prompt_txt[:60]}", "info")
-    return {"ok": True, "task_id": tid}
+    if pinned_country:
+        extra_tip = f"，已自动暂缓 {paused_other_cnt} 家其他国家历史待发客户" if paused_other_cnt else ""
+        add_log("国家隔离", f"本次发信已锁定仅发送【{pinned_country}】本土客户{extra_tip}，防止与同事跨区撞客", "info")
+    return {"ok": True, "task_id": tid, "pinned_country": pinned_country, "paused_other_country": paused_other_cnt}
 
 
 # ==================== 4. 海关老数据 Excel / CSV 导入与查询 ====================
@@ -1063,6 +1085,7 @@ async def api_list_leads(
     grade: str = Query("A"),
     q: str = Query(""),
     reply_filter: str = Query(""),
+    country: str = Query(""),
 ):
     prod = get_active_product()
     pid = prod["id"]
@@ -1099,6 +1122,10 @@ async def api_list_leads(
     elif grade == "PENDING":
         sql += " AND l.status IN ('customs_need_web', 'discovered', 'scraped')"
 
+    if country.strip():
+        sql += " AND l.country = ?"
+        params.append(country.strip())
+
     if q.strip():
         like = f"%{q.strip()}%"
         sql += " AND (l.company_name LIKE ? OR l.domain LIKE ? OR l.email LIKE ? OR l.country LIKE ?)"
@@ -1112,7 +1139,12 @@ async def api_list_leads(
         sql += " ORDER BY l.score DESC, l.id DESC LIMIT 250"
     with get_conn() as conn:
         items = rows_to_list(conn.execute(sql, params).fetchall())
-    return {"leads": items}
+        c_rows = conn.execute(
+            "SELECT country, COUNT(*) AS cnt FROM leads WHERE product_id = ? AND country != '' GROUP BY country ORDER BY cnt DESC",
+            (pid,),
+        ).fetchall()
+        countries = [{"country": r["country"], "count": r["cnt"]} for r in c_rows]
+    return {"leads": items, "countries": countries}
 
 
 @app.put("/api/leads/{lead_id}")

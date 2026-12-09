@@ -204,13 +204,10 @@ async def call_gemini_parts_json(
         min_interval = 13.0
 
     today = time.strftime("%Y-%m-%d")
-    # 只用主模型；仅当主模型「今日免费额度用完」时才切到备用模型（已移除会 404 的旧模型）
-    candidate_chain = []
-    for m in [primary, fallback]:
-        if m and m not in candidate_chain and _quota_exhausted_models.get(m) != today:
-            candidate_chain.append(m)
-    if not candidate_chain:
-        raise RuntimeError(f"{primary} 与 {fallback} 今日免费额度均已用完，明天自动恢复")
+    # 严格锁定用户指定的主用模型：遇谷歌 503 繁忙 / 限速 / 网络超时时耐心等待后原地重试，绝不降级切换 3.8-flash！
+    if _quota_exhausted_models.get(primary) == today:
+        raise RuntimeError(f"{primary} 今日免费额度已用完，已按设定锁定不切换备用模型，明天自动恢复")
+    candidate_chain = [primary]
 
     def _build_payload(model_name: str, allow_thinking: bool = True) -> Dict[str, Any]:
         gen_cfg: Dict[str, Any] = {
@@ -228,12 +225,14 @@ async def call_gemini_parts_json(
     async def _run_chain() -> Dict[str, Any]:
         global _last_call_ts
         errors: List[str] = []
+        max_attempts = 3 if skip_rate_limit else 5
+        busy_waits = (3.0, 5.0, 8.0) if skip_rate_limit else (10.0, 20.0, 35.0, 45.0, 60.0)
+
         for model_name in candidate_chain:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-            switch_model = False
             use_thinking = True
-            # 临时错误（每分钟限速 / 服务繁忙 / 网络超时）在同一个模型上退避重试 3 次，绝不因此换模型
-            for attempt in range(3):
+            # 临时错误（谷歌服务繁忙 503 / 每分钟限速 429 / 网络瞬时超时）在主模型上阶梯等待重试，绝不切 3.8-flash！
+            for attempt in range(max_attempts):
                 if not skip_rate_limit:
                     elapsed = time.monotonic() - _last_call_ts
                     if elapsed < min_interval:
@@ -259,7 +258,9 @@ async def call_gemini_parts_json(
                     if not skip_rate_limit:
                         _last_call_ts = time.monotonic()
                     errors.append(f"{model_name} 网络超时/中断: {format_net_exception(exc)}")
-                    await asyncio.sleep(2.0 if skip_rate_limit else 8.0 * (attempt + 1))
+                    wait_s = 2.0 if skip_rate_limit else min(45.0, 10.0 * (attempt + 1))
+                    if attempt + 1 < max_attempts:
+                        await asyncio.sleep(wait_s)
                     continue
 
                 if resp.status_code == 200:
@@ -286,33 +287,31 @@ async def call_gemini_parts_json(
                     if "PerDay" in body or "per day" in body.lower() or "daily" in body.lower():
                         _quota_exhausted_models[model_name] = today
                         errors.append(f"{model_name} 今日免费额度已用完")
-                        if model_name == primary and len(candidate_chain) > 1:
-                            add_log("AI引擎", f"{model_name} 今日免费额度已用完，今天剩余任务改用备用模型 {fallback}，明天自动切回", "warn")
-                        switch_model = True
+                        add_log("AI引擎", f"{model_name} 今日免费额度已用完，已按设定暂停等待明天恢复（不切换 3.8-flash）", "warn")
                         break
-                    errors.append(f"{model_name} 每分钟限速 (429)，等待后重试")
-                    await asyncio.sleep(5.0 if skip_rate_limit else 20.0 * (attempt + 1))
+                    wait_s = 5.0 if skip_rate_limit else min(60.0, 20.0 * (attempt + 1))
+                    errors.append(f"{model_name} 每分钟限速 (429)，等待 {int(wait_s)} 秒后重试")
+                    if attempt + 1 < max_attempts:
+                        if not skip_rate_limit:
+                            add_log("AI引擎", f"{model_name} 触发每分钟限速 (429)，等待 {int(wait_s)} 秒后继续重试主模型", "warn")
+                        await asyncio.sleep(wait_s)
                     continue
 
                 if resp.status_code in (500, 502, 503, 504):
+                    wait_s = busy_waits[min(attempt, len(busy_waits) - 1)]
                     errors.append(f"{model_name} 谷歌服务繁忙 ({resp.status_code})")
-                    await asyncio.sleep(3.0 if skip_rate_limit else 10.0 * (attempt + 1))
+                    if attempt + 1 < max_attempts:
+                        if not skip_rate_limit:
+                            add_log("AI引擎", f"{model_name} 谷歌接口瞬时繁忙 ({resp.status_code})，等待 {int(wait_s)} 秒后继续重试（不切换 3.8-flash）", "warn")
+                        await asyncio.sleep(wait_s)
                     continue
 
                 if resp.status_code == 404:
                     errors.append(f"{model_name} 模型名不存在 (404)，请在系统设置检查模型名")
-                    switch_model = True
                     break
 
                 # 400/401/403 等：密钥或请求问题，重试无意义
                 raise RuntimeError(f"{model_name} 调用失败 HTTP {resp.status_code}: {body[:200]}")
-
-            if not switch_model:
-                # 若主模型遇到谷歌服务器持续 503 繁忙/超时，允许本次临时切备用模型兜底（下条客户仍优先回主模型）
-                if model_name == primary and len(candidate_chain) > 1 and any(("503" in e or "超时" in e) for e in errors):
-                    add_log("AI引擎", f"{primary} 当前谷歌服务器拥堵繁忙，本次临时切换 {fallback} 接力处理不卡单", "warn")
-                    continue
-                break
 
         raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")
 
@@ -436,8 +435,9 @@ async def generate_localized_search_queries(
 
 要求：
 1. 若用户在指令中明确提到了国家（例如“巴西”或“沙特阿拉伯”），则只针对用户指定的国家生成 100% 当地母语本土批发/进口商搜索词，绝不生成他国词汇或英文出口工厂词！
-2. 若用户在指令中提到了具体想找几家客户（例如“10家”、“80家”、“50个”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
-3. 生成 6 到 8 条不同切入角度、不同细分品类或本土商业城市组合的高精准度母语搜索词，确保不与历史重复。
+2. 【🚨 搜索词简洁度铁律】：每条 query 必须是 **3~6 个自然短语词 + 1 个商业城市名** 的简洁写法（例如沙特阿语：`تجار جملة أدوات منزلية بلاستيك الرياض`、`شركة استيراد صناديق تخزين جدة`），**严禁使用多层圆括号和成串的 `OR` 逻辑堆叠**（如 `("A" OR "B" OR "C") ("D" OR "E")` 会导致 Google 返回 0 结果）！
+3. 若用户在指令中提到了具体想找几家客户（例如“10家”、“80家”、“50个”），请在 target_lead_limit 中输出该数字；若未限制则输出 0。
+4. 生成 6 到 8 条不同切入角度、不同细分品类或本土商业城市组合的高精准度母语搜索词，确保不与历史重复。
 严格输出 JSON：
 {{
   "target_lead_limit": 0,

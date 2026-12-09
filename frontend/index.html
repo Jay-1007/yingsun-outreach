@@ -640,6 +640,9 @@
               <button class="btn btn-secondary" id="gtab-C" onclick="switchLeadGrade('C')" style="padding:5px 10px; font-size:12px;">已淘汰</button>
             </div>
             <div style="display:flex; gap:6px;">
+              <select id="leadCountryFilter" class="select" onchange="selectedLeadId=null; loadLeadsList()" style="padding:6px 8px; font-size:12px; max-width:118px;">
+                <option value="">全部国家</option>
+              </select>
               <input id="leadSearchInput" class="input" placeholder="搜索公司、域名、邮箱或国家..." oninput="loadLeadsList()" style="padding:6px 10px; font-size:12px;" />
               <a href="/api/leads/export" target="_blank" class="btn btn-secondary" style="white-space:nowrap; text-decoration:none;">导出 Excel</a>
             </div>
@@ -884,7 +887,7 @@
                 </div>
                 <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
                   <div>
-                    <label class="label">主用模型（满额自动切 3.8-flash 接力）</label>
+                    <label class="label">主用模型（遇繁忙耐心等待重试，绝不降级切 3.8-flash）</label>
                     <input id="setPrimaryModel" class="input" value="gemini-4-hydrogen" />
                   </div>
                   <div>
@@ -1362,8 +1365,18 @@
       const q = document.getElementById('leadSearchInput').value.trim();
       const rfEl = document.getElementById('replySubFilter');
       const rf = (currentLeadGrade === 'REPLIED' && rfEl) ? rfEl.value : '';
+      const cfEl = document.getElementById('leadCountryFilter');
+      const cf = cfEl ? cfEl.value : '';
       try {
-        const data = await apiJson(`/api/leads?grade=${encodeURIComponent(currentLeadGrade)}&q=${encodeURIComponent(q)}&reply_filter=${encodeURIComponent(rf)}`);
+        const data = await apiJson(`/api/leads?grade=${encodeURIComponent(currentLeadGrade)}&q=${encodeURIComponent(q)}&reply_filter=${encodeURIComponent(rf)}&country=${encodeURIComponent(cf)}`);
+        if (cfEl && Array.isArray(data.countries)) {
+          const prev = cfEl.value;
+          const opts = ['<option value="">全部国家</option>'].concat(
+            data.countries.map(c => `<option value="${escapeHtml(c.country)}">${escapeHtml(c.country)} (${c.count})</option>`)
+          );
+          cfEl.innerHTML = opts.join('');
+          if ([...cfEl.options].some(o => o.value === prev)) cfEl.value = prev;
+        }
         window._currentLeads = data.leads || [];
         const box = document.getElementById('leadsListScroll');
         if (window._currentLeads.length === 0) {

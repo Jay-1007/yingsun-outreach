@@ -1,29 +1,30 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "platform": "windows-x64",
-  "build_date": "2026-12-08",
+  "build_date": "2026-12-09",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增智能代理自动探活、OpenSSL3防EOF及一键测试谷歌连通诊断",
-    "单国指令（如沙特）严禁英文SEO词、物理拦截中印阿等他国同行并100%硬锁当地母语开发信",
-    "客户回信与客户管理新增待回信独立队列，手工回复或标已处理后自动移出待办"
+    "单国任务锁定发信隔离（跑沙特自动暂缓巴西等他国历史待发防撞客）并新增客户管理按国家筛选",
+    "谷歌繁忙503耐心等待原地重试主模型，绝不降级切3.8-flash",
+    "封杀name@company.com等假占位邮箱",
+    "精简阿语搜索词告别超长OR导致0结果"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "bf8e38d1a6a1aef139b9c1f480b32b7b9990e94b06025944c0c6fe6b97237ebd",
+    "backend/ai_engine.py": "2e05d7c2dd060fe87ec158d9baaa46357e71c30af35f7ef682b06fd20a14afd2",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
     "backend/mailer.py": "bf710ebfe5244e6f6f72fdb47a77173ab6488bee80d09004f886c361d8647c8e",
-    "backend/main.py": "edb68b9b1d2d6efa74d58643defe61c8da47c5071e7e57c673f31539d566c74d",
+    "backend/main.py": "1334281bf7a2e233c92a3e96feffb5ee7f27d7a6d860562cd92d9f0ebde29b4f",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
-    "backend/scraper.py": "9605c3219793667df7a241ecc39e123829d72903f724f26018855be8d6321b61",
+    "backend/scraper.py": "93d440ea684be4b0911bd6999527ef453c8b9893af9fdfdd1f9e1e44aa704a19",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "d385f6abe597d96ee7930746e10e265eb05f9a92a770ec420f57d019f26b80fa",
+    "backend/worker.py": "e347b8c7dc731eefd0b9b263faf433d3e4fc5709ba7168d240d2a36f9c601c7b",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "7dff32c9ac4295f4c574618fba779b2a18208838e7271812653079346c35bffe"
+    "frontend/index.html": "dc1140877e3b7476458b5dc7229c4faa714ab010f740c5f52cbc92ba9d52719d"
   }
 }

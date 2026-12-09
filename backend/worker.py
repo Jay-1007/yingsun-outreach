@@ -918,7 +918,16 @@ class AutopilotWorker:
                 return False
 
         # 再检查排队待发第 1 封开发信的新客户（永远严格优先发 A 级真采购客户，A 级发空后才递补发 B 级求引荐！）
+        active_target_country = get_setting("active_target_country", "").strip()
         with get_conn() as conn:
+            if not active_target_country:
+                run_task = conn.execute(
+                    "SELECT user_prompt FROM search_tasks WHERE status IN ('pending', 'running') ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if run_task:
+                    pin_run = extract_pinned_country_from_prompt(run_task["user_prompt"] or "")
+                    if pin_run:
+                        active_target_country = pin_run["country"]
             queued_leads = rows_to_list(
                 conn.execute(
                     "SELECT * FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' ORDER BY CASE WHEN grade = 'A' THEN 0 ELSE 1 END, score DESC, id ASC LIMIT 80"
@@ -931,12 +940,14 @@ class AutopilotWorker:
         target_lead = None
         acc = None
         for ql in queued_leads:
-            # 发信前终极防误发守卫：拦截中国同行/明显跨国残余/沙特任务却混入英文正文的历史待发脏记录
+            # 发信前终极防误发守卫：拦截假占位邮箱(如name@company.com)/中国同行/明显跨国残余/沙特任务却混入英文正文的历史待发脏记录
             ql_email = (ql.get("email") or "").strip().lower()
             ql_dom = (ql.get("domain") or "").strip().lower()
             ql_country = (ql.get("country") or "").strip()
             guard_reason = ""
-            if ql_country == "中国" or ql_dom.endswith(".cn") or ql_email.endswith(".cn"):
+            if is_invalid_email_address(ql_email):
+                guard_reason = f"检测到无效/假占位邮箱（{ql_email}），发信前硬拦截"
+            elif ql_country == "中国" or ql_dom.endswith(".cn") or ql_email.endswith(".cn"):
                 guard_reason = "检测到中国本土企业/域名，发信前硬拦截"
             elif ql_country and is_conflicting_country_cctld(ql_dom or ql_email.split("@")[-1], ql_country):
                 guard_reason = f"域名后缀与目标国家（{ql_country}）冲突，发信前硬拦截"
@@ -951,6 +962,20 @@ class AutopilotWorker:
                         (guard_reason, ql["id"]),
                     )
                 add_log("发信拦截", f"拦截异常待发客户 {ql['company_name']}：{guard_reason}", "warn")
+                continue
+
+            # 单国任务发信硬隔离：当前锁定发【active_target_country】时，自动跳过并暂缓其他国家（如历史遗留的巴西）待发客户，防止与同事撞客！
+            if active_target_country and ql_country and not is_country_matching_target(ql_country, active_target_country):
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE leads SET status = 'standby_b' WHERE id = ? AND status = 'queued'",
+                        (ql["id"],),
+                    )
+                add_log(
+                    "国家隔离",
+                    f"当前锁定开发【{active_target_country}】，已自动暂缓非目标国待发客户 {ql['company_name']} ({ql_country})，杜绝跨国混发与撞客",
+                    "info",
+                )
                 continue
 
             dup_reason = check_already_contacted_before_send(

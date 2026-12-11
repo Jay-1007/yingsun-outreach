@@ -8,13 +8,22 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .config import COUNTRY_PROFILES
-from .database import add_log, get_setting
+from .database import add_log, get_setting, update_settings
 from .net_helper import format_net_exception, smart_http_request
 from .scraper import scrape_company_website
 
 _rate_lock = asyncio.Lock()
 _last_call_ts: float = 0.0
 _quota_exhausted_models: Dict[str, str] = {}
+_fatal_billing_block_until: float = 0.0
+_fatal_billing_reason: str = ""
+
+
+def reset_billing_circuit_breaker() -> None:
+    """用户充值或重新保存密钥/重启自动运行后，立即解除 402/401/403 账单熔断状态"""
+    global _fatal_billing_block_until, _fatal_billing_reason
+    _fatal_billing_block_until = 0.0
+    _fatal_billing_reason = ""
 
 EXTRA_COUNTRY_PROFILES: Dict[str, Dict[str, Any]] = {
     "土耳其": {"gl": "tr", "hl": "tr", "lang": "土耳其语 (Türkçe)", "tz_offset": 3, "domain_hint": ".tr"},
@@ -187,7 +196,10 @@ async def call_gemini_parts_json(
     支持纯文本及多模态（PDF 产品图册 / 产品图片 inlineData）的 Gemini JSON 调用器，
     内置严格 13 秒防限速（人工实时交互可通过 skip_rate_limit 秒级直出）、thinkingLevel 成本控制与备用切换。
     """
-    global _last_call_ts
+    global _last_call_ts, _fatal_billing_block_until, _fatal_billing_reason
+    if time.monotonic() < _fatal_billing_block_until:
+        raise RuntimeError(_fatal_billing_reason or "Gemini API 处于账单/密钥熔断保护期，请检查 Google AI Studio 账单或密钥后保存设置恢复")
+
     api_key = get_setting("gemini_api_key", "").strip()
     if not api_key:
         raise ValueError("尚未配置 Gemini API Key，请前往【系统设置】填写")
@@ -223,7 +235,7 @@ async def call_gemini_parts_json(
         }
 
     async def _run_chain() -> Dict[str, Any]:
-        global _last_call_ts
+        global _last_call_ts, _fatal_billing_block_until, _fatal_billing_reason
         errors: List[str] = []
         max_attempts = 3 if skip_rate_limit else 5
         busy_waits = (3.0, 5.0, 8.0) if skip_rate_limit else (10.0, 20.0, 35.0, 45.0, 60.0)
@@ -310,7 +322,24 @@ async def call_gemini_parts_json(
                     errors.append(f"{model_name} 模型名不存在 (404)，请在系统设置检查模型名")
                     break
 
-                # 400/401/403 等：密钥或请求问题，重试无意义
+                if resp.status_code in (401, 402, 403):
+                    msg_cn = (
+                        "账单欠费或已达预算支出上限 (HTTP 402)"
+                        if resp.status_code == 402
+                        else f"API Key 无效或权限受限 (HTTP {resp.status_code})"
+                    )
+                    _fatal_billing_block_until = time.monotonic() + 1800.0
+                    _fatal_billing_reason = f"{model_name} {msg_cn}，已自动熔断暂停后台任务以防无效刷接口"
+                    if not skip_rate_limit:
+                        update_settings({"autopilot_enabled": "0"})
+                        add_log(
+                            "账单熔断",
+                            f"{model_name} 返回 {msg_cn}！已自动暂停后台运行防止继续刷接口，请检查 Google AI Studio 结算/余额后再点保存或开启运行",
+                            "warn",
+                        )
+                    raise RuntimeError(_fatal_billing_reason)
+
+                # 400 等：请求参数问题，重试无意义
                 raise RuntimeError(f"{model_name} 调用失败 HTTP {resp.status_code}: {body[:200]}")
 
         raise RuntimeError("；".join(errors[-3:]) or "Gemini 调用失败")
@@ -451,7 +480,7 @@ async def generate_localized_search_queries(
     }}
   ]
 }}"""
-    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="medium")
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
     queries = res.get("queries") or []
     valid = []
     for q in queries[:8]:
@@ -581,7 +610,8 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
   "followup_body_cn": "第2封跟进正文的中文翻译（C级留空）"
 }}"""
 
-    target_thinking = "high" if email_role == "buyer" else "medium"
+    # 成本与质量黄金平衡：占多数的普通/同事邮箱及淘汰筛选用 low 思考（立省 55%+ 昂贵思考输出 Token），一手采购大鱼用 medium 精雕细琢
+    target_thinking = "medium" if email_role == "buyer" else "low"
     res = await call_gemini_json(prompt, temperature=0.4, thinking_level=target_thinking)
 
     # 代码层终极语言保险：若确属目标国 A/B 级买家，但 AI 偷懒未按目标母语撰写（例如沙特客户却写了纯英文），立即自动改写成纯正母语！
@@ -646,7 +676,7 @@ async def analyze_incoming_reply(
   "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟简短自然的回复草稿（落款必须严格签：{sender_person_name} | {product.get('brand_name') or product.get('name')}，严禁签成其他名字）",
   "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.3, thinking_level="high")
+    return await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
 
 
 async def translate_chinese_to_customer_lang(

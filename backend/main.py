@@ -24,6 +24,7 @@ from .ai_engine import (
     evaluate_and_write_outreach,
     extract_pinned_country_from_prompt,
     is_country_matching_target,
+    reset_billing_circuit_breaker,
     translate_chinese_to_customer_lang,
     translate_foreign_to_chinese,
 )
@@ -745,6 +746,8 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
 @app.post("/api/autopilot/toggle")
 async def api_toggle_autopilot(req: AutopilotToggleReq):
     update_settings({"autopilot_enabled": "1" if req.enabled else "0"})
+    if req.enabled:
+        reset_billing_circuit_breaker()
     worker.sync_sleep_prevention()
     add_log("总开关", "已开启全自动后台运行（防电脑休眠保活已同步生效）" if req.enabled else "已暂停全自动后台运行", "info")
     return {"ok": True, "autopilot_enabled": req.enabled}
@@ -1922,6 +1925,7 @@ async def api_get_settings():
 async def api_save_settings(payload: Dict[str, Any]):
     update_settings(payload)
     reset_cached_route()
+    reset_billing_circuit_breaker()
     worker.sync_sleep_prevention()
     add_log("系统设置", "已保存接口密钥与运行参数设置", "info")
     return {"ok": True}

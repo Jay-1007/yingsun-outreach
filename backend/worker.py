@@ -1252,18 +1252,29 @@ class AutopilotWorker:
                     acc_person = derive_sender_person_from_email(acc.get("email", ""))
 
                 if get_setting("gemini_api_key", "").strip():
-                    try:
-                        ai_rep = await analyze_incoming_reply(
-                            lead, product, item["subject"], item["body"], sender_person_name=acc_person
-                        )
-                        intent = ai_rep.get("intent") or "interested"
-                        summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
-                        body_cn = ai_rep.get("body_cn") or item["body"]
-                        referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
-                        draft_reply = ai_rep.get("draft_reply_foreign") or ""
-                        draft_reply_cn = ai_rep.get("draft_reply_cn") or ""
-                    except Exception:
-                        pass
+                    # 单客户防失控硬限流：同一客户 1 小时内最多允许调 3 次 AI 分析回信，物理杜绝任何异常邮件引发整夜烧钱！
+                    now_ts_m = datetime.now().timestamp()
+                    hist_map = getattr(self, "_reply_ai_call_history", None)
+                    if hist_map is None:
+                        hist_map = {}
+                        self._reply_ai_call_history = hist_map
+                    lid_key = int(lead["id"])
+                    recent_ts = [t for t in hist_map.get(lid_key, []) if now_ts_m - t < 3600]
+                    hist_map[lid_key] = recent_ts
+                    if len(recent_ts) < 3:
+                        recent_ts.append(now_ts_m)
+                        try:
+                            ai_rep = await analyze_incoming_reply(
+                                lead, product, item["subject"], item["body"], sender_person_name=acc_person
+                            )
+                            intent = ai_rep.get("intent") or "interested"
+                            summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
+                            body_cn = ai_rep.get("body_cn") or item["body"]
+                            referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
+                            draft_reply = ai_rep.get("draft_reply_foreign") or ""
+                            draft_reply_cn = ai_rep.get("draft_reply_cn") or ""
+                        except Exception:
+                            pass
 
                 with get_conn() as conn:
                     conn.execute(

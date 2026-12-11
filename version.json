@@ -1,13 +1,13 @@
 {
-  "version": "1.5.7",
+  "version": "1.5.8",
   "platform": "windows-x64",
   "build_date": "2026-12-11",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "大幅降低日常Gemini API思考Token开销（普通筛选/回信分析/搜词切为low，一手采购精写用medium，日常省费50%+）",
-    "新增HTTP 402/401/403账单自动熔断停跑防无效刷接口",
-    "单客户1小时最多调3次AI回信分析彻底杜绝死循环烧钱"
+    "客户管理待回信详情新增「已手动跟进」一键移出按钮",
+    "客户回信对话气泡清晰显示每封邮件已附带附件（及未附带提示）",
+    "手动上传附件升级支持多选、带文件大小与红色小×号随时删除取消，并修复手动附件顶掉默认图册的Bug且保留洁净原文件名"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -17,13 +17,13 @@
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
     "backend/mailer.py": "ee7bce7e7d616e61733656efaf3f5c842882739315e5c5da181f009295486376",
-    "backend/main.py": "10493406d25c3daad390bffa14ca13caaf7f1f33a485842d47d89c4ef4c9eaaa",
+    "backend/main.py": "8f6ec39870c2834e521ddbee8eead165c87c6500f45f35dc3477f987bbe93131",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "5f7e6e66bb672619900ab9c55adc3ce4526ebb79394a0da1007db416f7a0c9a0",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
     "backend/worker.py": "d414a4e066536fbc64fbac74c596b59581d815f674297d68917ac39fba52809c",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "b92a3e14f33b4ecf204c89667c995b6af0379acde4e8c13e40b07750e6b2940a"
+    "frontend/index.html": "02e91b5a63fca9da557b28017343dd0aeb44da788d1c296c6b2f45a3ee547e8f"
   }
 }

@@ -1555,6 +1555,7 @@ async def api_send_manual_reply(
     body_cn: str = Form(""),
     use_default_catalog: str = Form("0"),
     attachment: Optional[UploadFile] = File(None),
+    attachments: List[UploadFile] = File(default=[]),
 ):
     to_list = parse_email_address_list(to_email)
     if not to_list:
@@ -1588,17 +1589,40 @@ async def api_send_manual_reply(
 
         att_paths: List[Path] = []
         att_names: List[str] = []
-        if attachment and attachment.filename:
-            safe_name = Path(attachment.filename).name
-            target_p = ATTACHMENTS_DIR / f"{lead_id}_{safe_name}"
-            target_p.write_bytes(await attachment.read())
-            att_paths.append(target_p)
-            att_names.append(safe_name)
-        elif use_default_catalog == "1" and prod.get("catalog_pdf_path"):
+        seen_att_names = set()
+
+        # 1. 若勾选了默认产品图册，自动带上（不再与手动上传附件互斥，支持目录 + 报价单同时发出！）
+        if use_default_catalog == "1" and prod.get("catalog_pdf_path"):
             cat_p = Path(prod["catalog_pdf_path"])
             if cat_p.exists():
+                cname = prod.get("catalog_pdf_name") or cat_p.name
                 att_paths.append(cat_p)
-                att_names.append(prod.get("catalog_pdf_name") or cat_p.name)
+                att_names.append(cname)
+                seen_att_names.add(cname.lower())
+
+        # 2. 合并全部手动上传的附件（支持单文件 attachment 与多文件 attachments）
+        manual_uploads: List[UploadFile] = []
+        if attachment and attachment.filename:
+            manual_uploads.append(attachment)
+        for up in attachments or []:
+            if up and up.filename:
+                manual_uploads.append(up)
+
+        lead_att_dir = ATTACHMENTS_DIR / str(lead_id)
+        lead_att_dir.mkdir(parents=True, exist_ok=True)
+        for up in manual_uploads:
+            safe_name = Path(up.filename).name
+            if not safe_name:
+                continue
+            raw_b = await up.read()
+            if not raw_b:
+                continue
+            target_p = lead_att_dir / safe_name
+            target_p.write_bytes(raw_b)
+            if safe_name.lower() not in seen_att_names:
+                att_paths.append(target_p)
+                att_names.append(safe_name)
+                seen_att_names.add(safe_name.lower())
 
         reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
         subj = subject.strip()
@@ -1639,7 +1663,7 @@ async def api_send_manual_reply(
         cc_log = f" (抄送: {', '.join(cc_list)})" if cc_list else ""
         att_log = f" (附: {', '.join(att_names)})" if att_names else ""
         add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}{cc_log}{att_log}", "success")
-        return {"ok": True, "via": acc["email"], "cc": cc_list}
+        return {"ok": True, "via": acc["email"], "cc": cc_list, "attachments": att_names}
 
 
 # ==================== 7. 多邮箱池、系统设置与在线更新 ====================

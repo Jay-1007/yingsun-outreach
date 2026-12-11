@@ -1471,8 +1471,10 @@
                 </div>
               </div>
             </div>
-            <div style="display:flex; gap:8px; align-items:center;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               ${l.status === 'replied' ? `<button class="btn btn-primary" style="background:${l.need_reply ? '#dc2626' : 'var(--success)'}; border-color:${l.need_reply ? '#dc2626' : 'var(--success)'};" onclick="jumpToInboxLead(${l.id}, ${l.need_reply ? 1 : 0})">${l.need_reply ? '💬 立即去回信台回复' : '💬 查看往来对话'}</button>` : ''}
+              ${l.status === 'replied' && l.need_reply ? `<button class="btn btn-secondary" style="border-color:#86efac; color:#15803d; background:#f0fdf4;" onclick="markLeadHandledInCustomers(${l.id}, true)">✓ 已手动跟进</button>` : ''}
+              ${l.status === 'replied' && !l.need_reply ? `<button class="btn btn-secondary" style="font-size:12px;" onclick="markLeadHandledInCustomers(${l.id}, false)">↩ 移回待回信</button>` : ''}
               ${l.status === 'standby_b' ? `<button class="btn btn-secondary" onclick="moveBToQueue(${l.id})">加入自动发信队列</button>` : ''}
               ${l.body_foreign && l.email ? (
                 ['sent_1', 'sent_2', 'replied'].includes(l.status)
@@ -1520,6 +1522,23 @@
           </div>
         </div>
       `;
+    }
+
+    async function markLeadHandledInCustomers(leadId, handled) {
+      try {
+        await apiJson(`/api/inbox/${leadId}/mark_handled`, {
+          method: 'POST',
+          body: JSON.stringify({ handled: !!handled })
+        });
+        showToast(handled ? '已标记为「已手动跟进」，已从待回信列表移出！' : '已移回「🔴 待回信」列表');
+        if (currentLeadGrade === 'NEED_REPLY' && handled) {
+          selectedLeadId = null;
+        }
+        await loadLeadsList();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
     }
 
     async function setLeadManualTier(leadId, tier) {
@@ -1864,6 +1883,14 @@
         const msgHtml = msgs.map(m => {
           const isIn = m.direction === 'inbound';
           const outHeader = `📤 我方发出 (${escapeHtml(m.sender)}${m.recipient ? ' → ' + escapeHtml(m.recipient) : ''})`;
+          let msgAtts = [];
+          try { msgAtts = JSON.parse(m.attachments_json || '[]') || []; } catch (_) {}
+          const attBadgeHtml = msgAtts.length > 0
+            ? `<div style="margin-top:8px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:11.5px; color:var(--muted); font-weight:600;">已附带附件：</span>
+                ${msgAtts.map(fn => `<span class="pill pill-blue" style="font-family:monospace;">📎 ${escapeHtml(fn)}</span>`).join('')}
+              </div>`
+            : (!isIn ? `<div style="margin-top:6px; font-size:11px; color:var(--muted);">（此封邮件未附带附件）</div>` : '');
           return `<div class="card" style="margin-bottom:10px; border-left:4px solid ${isIn ? 'var(--primary)' : '#94a3b8'};">
             <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:8px; gap:8px; flex-wrap:wrap;">
               <span>${isIn ? '📩 客户来信 (' + escapeHtml(m.sender) + ')' : outHeader}</span>
@@ -1879,6 +1906,7 @@
                 <div style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(m.body_cn || '（此邮件暂无中文译文记录）')}</div>
               </div>
             </div>
+            ${attBadgeHtml}
             ${m.extracted_referral_email ? `
               <div style="margin-top:8px;" class="pill pill-green">✨ 同事引荐了新采购邮箱：${escapeHtml(m.extracted_referral_email)}（已自动填入下方收件人）</div>
             ` : ''}
@@ -1950,22 +1978,26 @@
                 <textarea id="repBodyBox" data-lead-id="${lead.id}" dir="auto" rows="7" class="textarea" style="line-height:1.55;" placeholder="AI预拟或实时翻译生成的外语正式邮件正文将显示在这里...">${escapeHtml(lastInbound.ai_draft_reply || '')}</textarea>
               </div>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:10px;">
-              <div style="display:flex; flex-direction:column; gap:5px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:10px; flex-wrap:wrap; gap:10px;">
+              <div style="display:flex; flex-direction:column; gap:6px; flex:1; min-width:260px;">
                 ${lead.catalog_pdf_name ? `
                   <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--primary); font-weight:600; cursor:pointer;">
-                    <input id="repUseDefaultCat" type="checkbox" checked /> 自动附带已上传的产品图册：${escapeHtml(lead.catalog_pdf_name)}
+                    <input id="repUseDefaultCat" type="checkbox" checked /> 自动附带已上传的产品图册：${escapeHtml(lead.catalog_pdf_name)}（可与下方手动附件同时发送）
                   </label>
                 ` : ''}
-                <div>
-                  <label class="label" style="margin-bottom:2px;">或手动选择其他 PDF 目录 / 报价单附件：</label>
-                  <input id="repAttachment" type="file" style="font-size:12px;" />
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <input id="repAttachment" type="file" multiple style="display:none;" onchange="handleReplyFileSelect(this)" />
+                  <button type="button" class="btn btn-secondary" style="font-size:12px; padding:4px 10px;" onclick="document.getElementById('repAttachment').click()">📎 + 手动添加附件（可多选 PDF / 报价单 / 图片）</button>
+                  <span style="font-size:11.5px; color:var(--muted);">传错可随时点文件名右侧 × 删除</span>
                 </div>
+                <div id="repAttachmentList" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
               </div>
               <button class="btn btn-primary" onclick="sendManualReply(${lead.id})">发送人工回复</button>
             </div>
           </div>
         `;
+        window._replySelectedFiles = [];
+        renderReplySelectedFiles();
         initLiveReplyTranslation(lead.id);
         if ((lastInbound.ai_draft_reply || '').trim() && !(lastInbound.ai_draft_reply_cn || '').trim()) {
           translateForeignDraftToCn(lead.id, { silent: true });
@@ -2137,6 +2169,52 @@
       inp.focus();
     }
 
+    window._replySelectedFiles = [];
+
+    function formatFileSizeJs(bytes) {
+      if (!bytes || bytes < 1024) return (bytes || 0) + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function handleReplyFileSelect(inputEl) {
+      if (!inputEl || !inputEl.files) return;
+      const list = window._replySelectedFiles || [];
+      for (const f of Array.from(inputEl.files)) {
+        if (!list.some(x => x.name === f.name && x.size === f.size)) {
+          list.push(f);
+        }
+      }
+      window._replySelectedFiles = list;
+      inputEl.value = '';
+      renderReplySelectedFiles();
+    }
+
+    function removeReplyFile(idx) {
+      const list = window._replySelectedFiles || [];
+      if (idx >= 0 && idx < list.length) {
+        list.splice(idx, 1);
+      }
+      window._replySelectedFiles = list;
+      renderReplySelectedFiles();
+    }
+
+    function renderReplySelectedFiles() {
+      const box = document.getElementById('repAttachmentList');
+      if (!box) return;
+      const list = window._replySelectedFiles || [];
+      if (list.length === 0) {
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = list.map((f, i) => `
+        <span style="display:inline-flex; align-items:center; gap:6px; padding:3px 8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:999px; font-size:11.5px; color:#1e40af;">
+          <span>📄 ${escapeHtml(f.name)} <span style="opacity:0.75;">(${formatFileSizeJs(f.size)})</span></span>
+          <button type="button" title="删除此附件" onclick="removeReplyFile(${i})" style="border:none; background:#fee2e2; color:#dc2626; width:16px; height:16px; border-radius:50%; cursor:pointer; font-size:12px; line-height:14px; font-weight:700; padding:0; display:inline-flex; align-items:center; justify-content:center;">×</button>
+        </span>
+      `).join('');
+    }
+
     async function sendManualReply(leadId) {
       const fd = new FormData();
       fd.append('to_email', document.getElementById('repToEmail').value.trim());
@@ -2148,16 +2226,17 @@
       if (cnBox) fd.append('body_cn', cnBox.value.trim());
       const defCat = document.getElementById('repUseDefaultCat');
       fd.append('use_default_catalog', (defCat && defCat.checked) ? '1' : '0');
-      const fileEl = document.getElementById('repAttachment');
-      if (fileEl.files && fileEl.files[0]) {
-        fd.append('attachment', fileEl.files[0]);
+      for (const f of (window._replySelectedFiles || [])) {
+        fd.append('attachments', f);
       }
       showToast('正在发送人工回复邮件...');
       try {
         const resp = await fetch(`/api/inbox/${leadId}/reply`, { method: 'POST', body: fd });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || '发送失败');
-        showToast('人工回复已成功发出！该客户已自动从「待我回复」移入「已回/跟进中」');
+        const attTip = (data.attachments && data.attachments.length) ? `（已附带：${data.attachments.join(', ')}）` : '（未附带附件）';
+        window._replySelectedFiles = [];
+        showToast(`人工回复已成功发出${attTip}！该客户已自动从「待我回复」移入「已回/跟进中」`);
         selectedInboxLeadId = (currentInboxTab === 'pending') ? null : leadId;
         await loadInboxThreads();
         refreshOverview();

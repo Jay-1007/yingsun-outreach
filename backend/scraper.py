@@ -51,46 +51,168 @@ FAKE_EMAIL_DOMAINS = {
     "test.com", "testmail.com", "abc.com", "xyz.com", "cloudflare.com", "wordpress.org",
 }
 
-INVALID_EMAIL_PREFIXES = (
-    "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
-    "privacy", "dataprivacy", "data-privacy", "data.privacy", "data_privacy", "dataprotection", "data-protection",
-    "privacidade", "gdpr", "lgpd", "dpo", "rodo", "iod", "iodo", "ado", "daneosobowe", "dane.osobowe", "dane_osobowe",
-    "ochronadanych", "ochrona.danych", "dsb", "datenschutz", "datenschutzbeauftragter", "rgpd", "cnil",
-    "encarregado", "compliance", "legal", "juridico", "reklamacje", "skargi", "zwroty",
-    "unsubscribe", "optout", "abuse", "postmaster", "webmaster", "hostmaster", "security", "dmca",
-    "jobs", "career", "careers", "vagas", "rh", "curriculo", "curriculos", "trabalhe", "talentos",
-    "recrutamento", "selecao", "estagio", "karriere", "bewerbung", "rekrutacja", "praca", "emploi", "presse", "imprensa",
+# ==================== 全球官方/政府/司法/教育机构域名总库 ====================
+# 1) 全球政府/司法/立法/市政/军警/教育/国际组织标准后缀正则
+OFFICIAL_DOMAIN_REGEX = re.compile(
+    r"(?:"
+    r"\.(?:gov|gob|gouv|govt|edu|mil|int|nic)(?:\.|$)"
+    r"|(?:^|\.)(?:gov|gob|gouv)\.[a-z]{2}$"
+    r"|\.(?:ac|ed|go|lg|gv|sch|nhs|mod|police|parliament)\.[a-z]{2}$"
+    r"|(?:^|\.)(?:go|gov|edu|mil|ac)\.[a-z]{2}$"
+    r"|\.(?:jus|leg|mp|def)\.(?:br|pt)$"                  # 巴西/葡 司法法院/议会/检察院/公设辩护
+    r"|(?:^|\.)(?:bip|um|ug|powiat|starostwo|urzad|sejm|senat|uodo|uokik|zus|nfz|policja)\.(?:[a-z0-9\-]+\.)*pl$"  # 波兰政务公开/市政/法院/隐私局/税务
+    r"|(?:^|\.)(?:bund|justiz|polizei|finanzamt|zoll)\.(?:[a-z0-9\-]+\.)*(?:de|at|ch)$"  # 德/奥/瑞 联邦/司法/警务/税务/海关
+    r"|(?:^|\.)(?:admin\.ch|europa\.eu|gc\.ca|rijksoverheid\.nl|overheid\.nl|rechtspraak\.nl|belastingdienst\.nl)$"
+    r"|(?:^|\.)(?:governo|giustizia|interno|istruzione|garanteprivacy)\.it$"
+    r"|(?:^|\.)(?:bel|pol|tsk|k12)\.tr$"                  # 土耳其市政/警务/军方/教育
+    r"|(?:^|\.)(?:fgov|belgium)\.be$"
+    r"|(?:^|\.)(?:justice|senat|assemblee-nationale|pref)\.fr$"
+    r")",
+    re.IGNORECASE,
 )
 
-INVALID_EMAIL_EXACT_LOCALS = {
-    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "iod", "iodo", "ado", "dsb", "rgpd", "cnil",
-    "sac_lgpd", "jobs", "vagas", "presse", "press", "legal", "reklamacje", "skargi", "zwroty",
-    "name", "yourname", "your.name", "username", "user", "email", "youremail",
-    "john.doe", "johndoe", "jane.doe", "janedoe", "placeholder", "example", "sample", "test", "demo",
-    "firstname", "lastname", "first.last",
+# 2) 全球政府/法院/使领馆/监管局/行业协会等官方机构域名强特征词（仅匹配明确官署域名段，不误杀正常商贸公司）
+OFFICIAL_DOMAIN_LABEL_TOKENS = {
+    "gov", "gob", "gouv", "government", "ministry", "ministerio", "ministerium", "ministerstwo", "ministere",
+    "parliament", "senate", "senado", "sejm", "bundestag", "consulate", "embassy", "ambasada", "botschaft",
+    "municipality", "prefeitura", "ayuntamiento", "mairie", "rathaus", "gemeente", "comune", "urzad", "starostwo",
+    "tribunal", "courthouse", "judiciary", "prosecutor", "procuradoria", "prokuratura", "justiz", "giustizia",
+    "polizei", "policja", "police", "gendarmerie", "carabinieri", "customs", "aduana", "zoll", "receitafederal",
+    "procon", "uodo", "uokik", "cnil", "aepd", "garanteprivacy", "autoriteitpersoonsgegevens", "sdaia", "sfda", "zatca",
+    "unicef", "unesco", "wto", "who", "oecd", "europa",
 }
 
+# ==================== 全球全语种法务 / 隐私官 / 行政 / 系统邮箱总库 ====================
+# 1) 独立词元精确匹配（按 . - _ + 数字拆词后精确命中，绝不误杀 atacado/comprador/procurement/chris 等正常商贸词！）
+INVALID_EMAIL_EXACT_TOKENS = {
+    # 全球数据隐私 / GDPR / 个人数据保护官（英/波/德/葡/西/法/意/荷/土/阿/北欧/中东欧）
+    "dpo", "gdpr", "ccpa", "cpra", "pdpl", "pdpa", "pipeda", "lgpd", "lopd", "rgpd", "dsgvo", "kvkk",
+    "rodo", "iod", "iodo", "ado", "dsb", "dpd", "rpd", "cil", "cnil", "aepd", "fg", "uodo", "arco",
+    "privacy", "privacidade", "privacidad", "prywatnosc", "riservatezza", "gizlilik", "personvern", "dataskydd", "tietosuoja",
+    "datenschutz", "dane", "ochrona", "donnees", "dados", "datos", "kisiselveri",
+    "encarregado", "ouvidoria", "garante", "inspektor", "delegado",
+    # 全球法务 / 律师 / 合规 / 监管 / 举报 / 知识产权 / 安全 / 投诉 / 催收
+    "legal", "legale", "legales", "law", "lawyer", "lawyers", "attorney", "counsel", "litigation",
+    "compliance", "ethics", "etica", "etik", "ethique", "integrity", "governance", "regulatory", "regulator",
+    "whistleblower", "whistleblowing", "sygnalista", "sygnalisci", "hinweisgeber", "denuncia", "denuncias", "alerte",
+    "juridico", "juridica", "juridique", "juridisch", "juridische", "prawny", "prawnik", "kancelaria", "radca", "adwokat",
+    "recht", "rechtsanwalt", "rechtsabteilung", "anwalt", "kanzlei", "advogado", "advocacia", "abogado", "abogados",
+    "avocat", "avvocato", "advocaat", "hukuk", "avukat", "qanuni", "contencioso", "contentieux", "contenzioso",
+    "conformidade", "conformite", "conformita", "cumplimiento", "zgodnosc", "uyum",
+    "audit", "internalaudit", "fraud", "antifraud", "sanctions", "dispute", "claims", "claim",
+    "copyright", "trademark", "patent", "ip", "ipr", "dmca", "takedown", "abuse", "security", "infosec", "cybersecurity",
+    "cert", "csirt", "soc", "noc", "phishing", "spam", "violation", "report", "complaints", "complaint", "shakwa",
+    "reklamacje", "reklamacja", "reklamacao", "reclamacoes", "reclamaciones", "reclamation", "reclamations",
+    "reklamation", "reclami", "reclamo", "skargi", "skarga", "zwroty", "zwrot", "quejas", "klachten", "klacht",
+    "beschwerde", "beschwerden", "sikayet", "iade", "windykacja", "komornik", "inkasso", "mahnung", "cobranca", "cobranza", "cobranzas",
+    "impressum", "procon",
+    # 全球人事招聘（英/葡/西/德/波/法/意/荷/土）
+    "hr", "rh", "rrhh", "ik", "jobs", "job", "career", "careers", "recruit", "recruiting", "recruitment",
+    "talent", "talents", "talento", "hiring", "people", "staffing", "intern", "internship", "apply", "cv", "resume",
+    "vagas", "trabalhe", "curriculo", "curriculos", "recrutamento", "selecao", "estagio",
+    "karriere", "bewerbung", "bewerbungen", "personal", "stellen",
+    "rekrutacja", "praca", "kadry", "kariera",
+    "emploi", "emplois", "recrutement", "carriere", "carrieres", "stage", "candidature",
+    "lavoro", "risorseumane", "vacatures", "werkenbij", "empleo", "seleccion", "kariyer",
+    # 全球媒体公关 / 投资者关系 / 账单财务杂项（非采购）
+    "pr", "press", "presse", "prensa", "imprensa", "stampa", "media", "comms", "communications",
+    "investor", "investors", "ir", "shareholder", "sponsorship",
+    "billing", "invoice", "invoices", "faktur", "faktury", "faktura", "rechnung", "rechnungen",
+    "nf", "nfe", "boletos", "financeiro", "contabilidade", "ksiegowosc", "buchhaltung", "comptabilite", "contabilidad",
+    # 系统自动 / 无回复 / 退订 / 运维网管 / 假占位词
+    "noreply", "donotreply", "notreply", "automated", "automailer", "autoreply", "mailerdaemon",
+    "bounce", "bounces", "unsubscribe", "optout", "postmaster", "webmaster", "hostmaster",
+    "dns", "root", "sysadmin", "itsupport", "helpdesk", "servicedesk", "ticket", "tickets",
+    "newsletter", "newsletters", "notification", "notifications", "notify", "alert", "alerts",
+    "name", "yourname", "username", "user", "email", "youremail", "johndoe", "janedoe",
+    "placeholder", "example", "sample", "test", "demo", "firstname", "lastname",
+}
+
+# 2) 长专属高危复合词（无歧义全子串拦截，专门抓连写或带前后缀的复合词如 dataprivacy@、sac_lgpd@、dzialprawny@、canaldenuncias@）
 INVALID_EMAIL_CONTAINS = (
-    "privacy", "privacidade", "dataprotect", "datenschutz", "gdpr", "lgpd", "rodo", "daneosobowe", "ochronadanych",
-    "noreply", "no-reply", "donotreply", "do-not-reply", "unsubscribe", "mailer-daemon",
-    "recrutamento", "curriculo",
+    # 隐私/GDPR 长复合词
+    "privacy", "privacidade", "privacidad", "prywatnosc", "riservatezza", "gizlilik",
+    "dataprotect", "datenschutz", "daneosobowe", "dane-osobowe", "dane.osobowe", "dane_osobowe",
+    "ochronadanych", "ochrona-danych", "ochrona.danych", "ochrona_danych", "ochrona_danych",
+    "dadospessoais", "protecaodedados", "protecaodados", "encarregado",
+    "datospersonales", "protecciondedatos", "protecciondatos", "derechosarco",
+    "donneespersonnelles", "protectiondesdonnees", "protectiondonnees", "vieprivee", "vie-privee",
+    "datipersonali", "protezionedati", "tuteladati",
+    "gegevensbescherming", "persoonsgegevens", "kisiselveri", "verisorumlusu",
+    "personuppgifter", "dataskydd", "personvern", "tietosuoja", "ochranaudaju", "adatvedelem",
+    "gdpr", "lgpd", "rodo", "dsgvo", "kvkk", "lopd", "rgpd", "pdpl",
+    # 法务/律师/合规/举报/投诉 长复合词
+    "whistleblow", "sygnalist", "hinweisgeber", "canaldedenuncia", "canaldenuncia",
+    "juridico", "juridica", "juridique", "juridisch", "ufficiolegale", "asuntoslegales", "dzialprawny",
+    "rechtsabteilung", "rechtsanwalt", "kancelaria", "advocacia", "avvocato", "abogado", "advogado", "attorney", "litigation",
+    "generalcounsel", "compliance", "reklamacj", "reklamation", "reclamacao", "reclamaciones", "beschwerde",
+    "ouvidoria", "windykacja", "inkasso", "takedown", "phishing", "antifraud", "infosec", "cybersecurity",
+    # 招聘/公关/系统自动/账单 长复合词
+    "noreply", "no-reply", "no_reply", "no.reply", "donotreply", "do-not-reply", "do_not_reply",
+    "unsubscribe", "opt-out", "desinscription", "desabonnement", "abmeldung", "mailer-daemon", "mailerdaemon",
+    "postmaster", "webmaster", "hostmaster", "newsletter", "notification", "helpdesk", "servicedesk",
+    "recrutamento", "recrutement", "rekrutacja", "bewerbung", "curriculo", "trabalheconosco",
+    "humanresources", "human-resources", "risorseumane", "insankaynaklari",
+    "mediarelations", "buchhaltung", "ksiegowosc", "contabilidade", "comptabilite",
 )
+
+# 兼容旧引用保留导出名
+INVALID_EMAIL_EXACT_LOCALS = INVALID_EMAIL_EXACT_TOKENS
+INVALID_EMAIL_PREFIXES = INVALID_EMAIL_CONTAINS
+
+
+def is_official_or_government_domain(url_or_domain: str) -> Optional[str]:
+    """
+    判断域名是否属于全球任意国家的政府/法院/警务/税务/海关/使领馆/教育/国际监管机构官方站点。
+    命中返回中文原因，否则返回 None。
+    """
+    dom = extract_root_domain(url_or_domain)
+    if not dom:
+        return "无效空域名"
+    if OFFICIAL_DOMAIN_REGEX.search(dom):
+        return f"全球官方/政府/司法/教育机构域名 ({dom})"
+    labels = [seg for seg in re.split(r"[.\-]+", dom) if seg]
+    for seg in labels:
+        if seg in OFFICIAL_DOMAIN_LABEL_TOKENS:
+            return f"官方政府/司法/监管机构域名特征 ({seg})"
+    return None
+
+
+def get_invalid_email_reason(email_addr: str) -> Optional[str]:
+    """
+    统一检测邮箱是否属于全球假占位邮箱、官方政府/司法机构邮箱、法务/隐私数据官(DPO/IOD/ADO/DSB/KVKK/LGPD/RODO等)、
+    人事招聘、媒体公关、投诉/催收/账单或系统自动无回复邮箱。
+    命中返回清晰中文拦截原因，合法商贸邮箱返回 None。
+    """
+    em = (email_addr or "").strip().lower()
+    if "@" not in em:
+        return "邮箱格式缺失 @"
+    local, _, dom = em.partition("@")
+    if not local or not dom or "." not in dom:
+        return "邮箱域名格式无效"
+    if dom in FAKE_EMAIL_DOMAINS:
+        return f"假占位测试域名 ({dom})"
+    off_reason = is_official_or_government_domain(dom)
+    if off_reason:
+        return off_reason
+
+    # 1. 长无歧义高危复合词全子串匹配
+    for kw in INVALID_EMAIL_CONTAINS:
+        if kw in local:
+            return f"法务/隐私/行政或系统邮箱关键词 ({kw})"
+
+    # 2. 按分隔符与数字拆词后的独立词元精确匹配（零误杀正常商贸前缀！）
+    tokens = [t for t in re.split(r"[.\-_+\d]+", local) if t]
+    for tok in tokens:
+        if tok in INVALID_EMAIL_EXACT_TOKENS:
+            return f"法务/隐私/人事/官方或无效角色邮箱 ({tok})"
+    if local in INVALID_EMAIL_EXACT_TOKENS:
+        return f"法务/隐私/人事/官方或无效角色邮箱 ({local})"
+    return None
 
 
 def is_invalid_email_address(email_addr: str) -> bool:
-    em = (email_addr or "").strip().lower()
-    if "@" not in em:
-        return True
-    local, _, dom = em.partition("@")
-    if not local or not dom or dom in FAKE_EMAIL_DOMAINS:
-        return True
-    if local in INVALID_EMAIL_EXACT_LOCALS:
-        return True
-    if any(tok in local for tok in INVALID_EMAIL_CONTAINS):
-        return True
-    if any(local == p or local.startswith((p + ".", p + "-", p + "_", p)) for p in INVALID_EMAIL_PREFIXES):
-        return True
-    return False
+    return get_invalid_email_reason(email_addr) is not None
 
 # 采购 / 进口 / 供应商管理 / 决策层前缀词（多语种覆盖：英/葡/西/德/波/法/意 —— 仅此类一手精准邮箱可评 A 级！）
 BUYER_KEYWORDS = (
@@ -161,8 +283,8 @@ def is_blocked_platform(url_or_domain: str) -> bool:
             return True
     if dom.endswith(".cn"):
         return True
-    # 拦截全球带国家后缀的政府、教育、军方及市政机构站点 (如 .gov.br / .pr.gov.br / .gob.mx / .gouv.fr / .edu.pl / .ac.uk)
-    if re.search(r"\.(?:gov|gob|gouv|edu|mil)(?:\.|$)", dom) or re.search(r"\.ac\.[a-z]{2}$", dom):
+    # 拦截全球所有国家的政府、司法法院、警务税务、使领馆、教育机构及隐私监管局官方站点
+    if is_official_or_government_domain(dom):
         return True
     return False
 

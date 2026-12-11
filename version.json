@@ -1,28 +1,25 @@
 {
-  "version": "1.5.5",
+  "version": "1.5.6",
   "platform": "windows-x64",
   "build_date": "2026-12-11",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "彻底修复无Message-ID回信重复刷屏并静默过滤noreply自动送达回执",
-    "任务达目标家数(如65家)立即硬封顶并释放富余缓冲不再超招超发",
-    "多子邮箱全域改为随机4~8分钟真人错峰间隔杜绝同分钟连发",
-    "新增波兰GDPR隐私官邮箱(iodo/ado/iod)与empik等大型B2C平台封禁"
+    "内置全球全语种官方/政府/法院/监管局域名库及15+语种法务/律师/数据隐私官(DPO/IOD/ADO/DSB/RODO/LGPD/KVKK/CNIL/PDPL等)/人事/投诉/账单邮箱拦截总库，采用词元边界防误杀引擎并在抓网、AI背调、自动及人工发信前全链路三道硬拦截"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "2e05d7c2dd060fe87ec158d9baaa46357e71c30af35f7ef682b06fd20a14afd2",
+    "backend/ai_engine.py": "92f6f9a7f1e83dc0eb3a2814dfa9391731ebd41f98b534b722e5f8255cbc1fa4",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
     "backend/mailer.py": "ee7bce7e7d616e61733656efaf3f5c842882739315e5c5da181f009295486376",
-    "backend/main.py": "101047563f4e0774c36a2e821b4dd9b67822d58cb69395f6fd974f8269aae612",
+    "backend/main.py": "fbb187edfde176ce182d19d58824b48326411a427a312a447a00984872103c82",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
-    "backend/scraper.py": "7ec037eaf08a70227632cb4b494e1670c9bb372fe87f82bd37d402f845b965aa",
+    "backend/scraper.py": "5f7e6e66bb672619900ab9c55adc3ce4526ebb79394a0da1007db416f7a0c9a0",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "eaf37d8cb20d233d433026f7b7b2be02f326b18e05329d448451a3c584a52b40",
+    "backend/worker.py": "8f399ffd678337d587cfef76d31b5cdb144797e13504721033f4ae4eea547f55",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "b92a3e14f33b4ecf204c89667c995b6af0379acde4e8c13e40b07750e6b2940a"

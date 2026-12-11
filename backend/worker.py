@@ -45,10 +45,12 @@ from .scraper import (
     clean_and_rank_emails,
     deep_hunt_emails_via_google,
     extract_root_domain,
+    get_invalid_email_reason,
     is_blocked_platform,
     is_conflicting_country_cctld,
     is_exporter_seo_article_or_competitor,
     is_invalid_email_address,
+    is_official_or_government_domain,
     lookup_website_for_customs_company,
     scrape_company_website,
     serper_google_search,
@@ -1018,8 +1020,12 @@ class AutopilotWorker:
             ql_dom = (ql.get("domain") or "").strip().lower()
             ql_country = (ql.get("country") or "").strip()
             guard_reason = ""
-            if is_invalid_email_address(ql_email):
-                guard_reason = f"检测到无效/假占位邮箱（{ql_email}），发信前硬拦截"
+            inv_mail_reason = get_invalid_email_reason(ql_email)
+            off_dom_reason = is_official_or_government_domain(ql_dom) if ql_dom else None
+            if inv_mail_reason:
+                guard_reason = f"法务/隐私/官方或无效邮箱硬拦截（{ql_email}：{inv_mail_reason}）"
+            elif off_dom_reason:
+                guard_reason = f"官方政府/司法/机构网站硬拦截（{off_dom_reason}）"
             elif ql_country == "中国" or ql_dom.endswith(".cn") or ql_email.endswith(".cn"):
                 guard_reason = "检测到中国本土企业/域名，发信前硬拦截"
             elif ql_country and is_conflicting_country_cctld(ql_dom or ql_email.split("@")[-1], ql_country):

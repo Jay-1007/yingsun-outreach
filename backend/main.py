@@ -57,6 +57,7 @@ from .mailer import (
     verify_mail_account,
 )
 from .net_helper import diagnose_gemini_connection, reset_cached_route
+from .scraper import get_invalid_email_reason
 from .updater import apply_online_update, check_for_updates
 from .worker import worker
 
@@ -1234,6 +1235,9 @@ async def api_send_lead_immediately(lead_id: int):
                 raise HTTPException(400, "该客户开发信已在已发送状态，请勿重复提交")
             if not lead.get("email") or not lead.get("body_foreign"):
                 raise HTTPException(400, "该客户尚无有效邮箱或开发信正文")
+            inv_reason = get_invalid_email_reason(lead.get("email", ""))
+            if inv_reason:
+                raise HTTPException(400, f"安全拦截：禁止向法务/隐私/官方或无效邮箱发信（{inv_reason}）")
             pid = int(lead.get("product_id") or 0)
             acc = row_to_dict(
                 conn.execute(

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import random
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -513,12 +514,103 @@ async def generate_localized_search_queries(
     }
 
 
+OUTREACH_STYLE_VARIANTS: List[Dict[str, str]] = [
+    {
+        "id": "natural_purchasing",
+        "title_hint": (
+            "采用【采购对接自然问询风】：标题只写「采购部联系 + 1~2个具体产品词」，像真实同事发的工作邮件，"
+            "例如波兰语 `Pytanie o dział zakupów — pojemniki i kosze`、葡语 `Contato Compras — organizadores e potes`、"
+            "阿语 `استفسار لقسم المشتريات — صناديق التخزين`、英语 `Purchasing contact — storage boxes & bins`。"
+        ),
+        "body_hint": (
+            "开场风格 A：先随和打招呼并自然提及在贵司网站上看到了某类具体收纳/家居用品，紧接着第1~2句自然亮明"
+            "「我是中国源头工厂 Yingsun Plastics 的 {SENDER_NAME}，我们厂直接生产塑料收纳箱、食品密封保鲜盒和塑料垃圾桶」，再低门槛询问采购联系或能否发目录。"
+        ),
+    },
+    {
+        "id": "product_direct",
+        "title_hint": (
+            "采用【具体产品直入合作风】：标题直接写对方在卖的 1~2 个具体品类词 + 目录/合作，干净利落不带公司推销词，"
+            "例如波兰语 `Kosze na śmieci i organizery — katalog`、葡语 `Caixas organizadoras e potes — catálogo`、"
+            "阿语 `صناديق تخزين وحافظات طعام — كتالوج`、英语 `Storage containers & waste bins — catalog`。"
+        ),
+        "body_hint": (
+            "开场风格 B：第一句干脆实在地自我介绍「我是中国源头工厂 Yingsun Plastics 的 {SENDER_NAME}，专门做塑料收纳箱、食品保鲜盒和塑料垃圾桶」，"
+            "第二句聊到贵司同类产品并顺嘴提一句套叠装柜/混装发海运能帮买方省柜容运费，第三句客气问是否方便发目录和厂价单对比。"
+        ),
+    },
+    {
+        "id": "quick_question",
+        "title_hint": (
+            "采用【轻巧短问询风】：标题极简自然（3~6个当地词），带对方简短公司名或具体品类词，"
+            "例如波兰语 `Krótkie pytanie — pojemniki i kosze`、葡语 `Consulta rápida — utilidades plásticas`、"
+            "阿语 `سؤال سريع — صناديق تخزين بلاستيك`、英语 `Quick question — storage boxes`。"
+        ),
+        "body_hint": (
+            "开场风格 C：极简三句话真人聊天口吻，开头轻快问好后用一句话亮明身份（中国源头工厂 Yingsun Plastics，主产塑料收纳箱、密封保鲜盒与塑料垃圾桶），"
+            "说明看到贵司有做同类家居百货想发份最新目录给采购看下，最后礼貌询问采购同事联系或请对方顺手转交。"
+        ),
+    },
+    {
+        "id": "backup_supplier",
+        "title_hint": (
+            "采用【供应链品类对比风】：标题围绕具体产品供货/采购沟通，绝不写「中国工厂」，"
+            "例如波兰语 `Współpraca — pojemniki i organizery`、葡语 `Fornecimento de utilidades plásticas`、"
+            "阿语 `توريد أدوات منزلية بلاستيكية — للمشتريات`、英语 `Plastic household & storage — supply`。"
+        ),
+        "body_hint": (
+            "开场风格 D：站在帮买家多留一个靠谱备选厂家的角度切入，前两句明确交代我们是中国源头工厂 Yingsun Plastics，直接生产塑料收纳箱、密封保鲜盒和垃圾桶，"
+            "支持混装整柜和按当地市场习惯定制贴牌，最后客气询问能否发份 PDF 图册留着比价参考。"
+        ),
+    },
+]
+
+_COLD_SUBJECT_PREFIX_PATTERNS = [
+    re.compile(r"^\s*(?:direct\s+)?china\s+factory\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*fabryka\s+w\s+chinach\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*f[aá]brica\s+(?:direta\s+)?na\s+china\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*f[aá]brica\s+(?:directa\s+)?en\s+china\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*fabrik\s+in\s+china\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*usine\s+en\s+chine\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*fabbrica\s+in\s+cina\s*[-—–:|/]\s*", re.IGNORECASE),
+    re.compile(r"^\s*مصنع\s*(?:مباشر\s*)?في\s+الصين\s*[-—–:|/]\s*"),
+    re.compile(r"^\s*中国(?:源头)?工厂\s*[-—–:|/]\s*"),
+]
+
+_COLD_SUBJECT_SUFFIX_PATTERNS = [
+    re.compile(r"\s*[\(（]\s*(?:pro[sś]ba\s+o\s+przekierowanie|przekierowanie|do\s+dzia[lł]u\s+zakup[oó]w)\s*[\)）]\s*$", re.IGNORECASE),
+    re.compile(r"\s*[\(（]\s*(?:a/c\s+compras|encaminhar(?:\s+para\s+compras)?|purchasing|forward\s+to\s+purchasing|please\s+forward)\s*[\)）]\s*$", re.IGNORECASE),
+    re.compile(r"\s*[\(（]\s*(?:تحويل\s+لقسم\s+المشتريات|لقسم\s+المشتريات|طلب\s+تحويل)\s*[\)）]\s*$"),
+    re.compile(r"\s*[\(（]\s*(?:请求转发|请转采购部|转采购部)\s*[\)）]\s*$"),
+]
+
+
+def sanitize_cold_subject(subject: str) -> str:
+    """代码层兜底：剥离生硬的『中国工厂 —』推销前缀与『（请求转发）』括号后缀，提升打开率与防群发指纹"""
+    raw = (subject or "").strip()
+    if not raw:
+        return ""
+    cleaned = raw
+    for pat in _COLD_SUBJECT_PREFIX_PATTERNS:
+        cleaned = pat.sub("", cleaned)
+    for pat in _COLD_SUBJECT_SUFFIX_PATTERNS:
+        cleaned = pat.sub("", cleaned)
+    cleaned = cleaned.strip(" -—–:|/")
+    if len(cleaned) < 4:
+        return raw
+    # 若清理后拉丁字母首字母变为小写，顺手首字母大写更自然
+    if cleaned[0].isascii() and cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
+
+
 async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, Any]) -> Dict[str, Any]:
     email = lead.get("email") or ""
     email_role = lead.get("email_role") or "general"
     contact_person = lead.get("contact_person") or ""
     brand_name = product.get("brand_name") or product.get("name") or ""
     sig_template = product.get("sender_signature") or f"{{SENDER_NAME}} | {{SENDER_TITLE}}\n{brand_name}"
+    style_variant = random.choice(OUTREACH_STYLE_VARIANTS)
 
     role_instruction = {
         "buyer": (
@@ -585,9 +677,13 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 
 【写信铁律（仅当评为 A 或 B 级时生成邮件，C 级所有邮件字段必须严格输出空字符串 ""）】：
 1. 语言选择：{lang_strict_clause}
-2. 【标题必须一眼看懂】：标题严禁写成空洞的“简短联系/Breve contato”！必须在标题里自然点出**“中国工厂/直接供应 + 核心具体产品”**（例如沙特阿语：`مصنع في الصين — صناديق تخزين وحافظات طعام (لقسم المشتريات)`；巴西葡语：`Fábrica na China — Caixas organizadoras e potes (A/C Compras)`），让收件人没点开前就知道我们是中国做什么的厂家。
-3. 【极强真人感 + 必亮明中国工厂与主营】：
-   - 正文前两句必须让客户一秒看懂两件事：① **我们是中国直供工厂**（绝不能含糊写成泛泛的“制造商”让老外以为你在当地）；② **我们具体生产什么产品**（比如塑料收纳箱、食品级密封保鲜盒、塑料垃圾桶等具体品名）。
+2. 【高打开率自然标题 + 严禁推销指纹（极重要！）】：
+   - 本次随机风格指令（防群发指纹）：{style_variant['title_hint']}
+   - **标题红线禁令**：标题严禁以“中国工厂 / China Factory / Fabryka w Chinach / Fábrica na China / مصنع في الصين”等强推销标签开头！也严禁在标题末尾加括号后缀如 `(prośba o przekierowanie)` / `(请求转发)` / `(A/C Compras)` / `(Purchasing)`！
+   - 标题长度控制在 **3~8 个当地词以内**，自然简短得像真实业务同事日常发来的工作邮件，让收件人愿意点开看；「我们是中国源头工厂」留到正文前两句里自然亮明！
+3. 【极强真人感 + 正文必亮明中国工厂与主营 + 句式轮换去指纹】：
+   - 本次随机表达切入角度：{style_variant['body_hint']}
+   - 正文前两句必须让客户一秒看懂两件事：① **我们是中国直供源头工厂**（绝不能含糊写成泛泛的“制造商”让老外以为你在当地）；② **我们具体生产什么产品**（比如塑料收纳箱、食品级密封保鲜盒、塑料垃圾桶等具体品名）。
    - **全面禁止 AI 群发腔黑话**：禁止出现「怀着浓厚兴趣浏览了贵司 (vimos com interesse / visited with great interest)」「我们是领先供应商 (leading manufacturer)」「括号堆叠卖点 (OEM/FOB/PP/PET)」「公文官腔长难句」。改用真人业务员「我 (`I` / `Eu` / `أنا`)」的随和实在聊天口吻，短句为主。
    - 第1封纯文本防进垃圾箱，正文不要带 http:// 网址链接；末尾落款请使用上方提供的落款模板，保留 `{{SENDER_NAME}}` 和 `{{SENDER_TITLE}}` 占位符不要擅自替换成别人名字！
 4. 策略指令：{role_instruction}
@@ -648,6 +744,11 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
                 res["language"] = expected_lang
         except Exception:
             pass
+    # 代码层终极标题去推销指纹保险：无论主模型或语言纠偏返回何种标题，均剥离生硬的「中国工厂 —」前缀与「（请求转发）」括号后缀
+    if res_grade in ("A", "B") and (res.get("subject") or "").strip():
+        res["subject"] = sanitize_cold_subject(res["subject"])
+    if res_grade in ("A", "B") and (res.get("subject_cn") or "").strip():
+        res["subject_cn"] = sanitize_cold_subject(res["subject_cn"])
     return res
 
 

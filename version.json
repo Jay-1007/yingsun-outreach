@@ -1,17 +1,17 @@
 {
-  "version": "1.5.9",
+  "version": "1.6.0",
   "platform": "windows-x64",
   "build_date": "2026-12-11",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "彻底解决热更新后排版错乱：首页强制no-store防WebView2缓存并带版本号强刷重载",
-    "修复客户回信快速点击异步覆盖错位与右侧自动回顶",
-    "自动去重历史重复回信记录、清洗HTML实体(&nbsp;/&oacute;)折叠多余空行，并为消息气泡加260px内滚动限高及CSS防撑爆"
+    "开发信标题高打开率升级：彻底去掉生硬的「中国工厂 —」推销前缀与「（请求转发）」括号标签，改为像真人日常工作邮件的自然商务标题（正文前两句仍清晰亮明中国源头工厂与主打产品）",
+    "新增 4 套真人开场白与标题风格随机轮换（去群发指纹），防止连续开发同一国家时被 Gmail / Microsoft 365 识别为批量模板",
+    "新增代码层多语种标题防推销兜底清洗保险；全流程坚持纯正商务发信，绝不附加已读回执或追踪像素"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "8fd5368f5b24f7ae8b2d7cb327709560d09458e4d287a25a0628459d6d4b6ff1",
+    "backend/ai_engine.py": "bbc27253eac753f6f194835b31970f156483229731b9034f663b69df3241f2b6",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",

@@ -196,7 +196,7 @@
       width: 380px; flex-shrink: 0; background: var(--card);
       border-right: 1px solid var(--border); display: flex; flex-direction: column;
     }
-    .split-right { flex: 1; overflow-y: auto; padding: 20px 24px; background: var(--bg); }
+    .split-right { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 20px 24px; background: var(--bg); }
     .list-scroll { flex: 1; overflow-y: auto; }
     .list-item {
       padding: 13px 16px; border-bottom: 1px solid var(--border-soft); cursor: pointer; transition: 0.12s;
@@ -204,7 +204,8 @@
     .list-item:hover { background: #f8fafc; }
     .list-item.active { background: var(--primary-soft); border-left: 3px solid var(--primary); }
 
-    .dual-mail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+    .dual-mail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+    .dual-mail-grid > * { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
     .pill-green { background: var(--success-soft); color: #047857; }
     .pill-blue { background: var(--primary-soft); color: var(--primary); }
@@ -1805,7 +1806,7 @@
       }
 
       box.innerHTML = list.map(t => `
-        <div class="list-item ${t.id === selectedInboxLeadId ? 'active' : ''}" onclick="openInboxThread(${t.id})">
+        <div class="list-item ${t.id === selectedInboxLeadId ? 'active' : ''}" data-inbox-lead-id="${t.id}" onclick="openInboxThread(${t.id})">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
             <strong style="font-size:13px;">${t.need_reply ? '🔴 ' : '✅ '}${escapeHtml(t.company_name)}</strong>
             <span style="font-size:11px; color:var(--muted); white-space:nowrap;">${escapeHtml(t.country || '')}</span>
@@ -1854,10 +1855,34 @@
       }
     }
 
+    let _inboxOpenSeq = 0;
+
+    function cleanMailDisplayText(raw) {
+      if (!raw) return '';
+      const txt = document.createElement('textarea');
+      txt.innerHTML = String(raw);
+      return txt.value
+        .replace(/\u00a0/g, ' ')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    }
+
     async function openInboxThread(leadId) {
       selectedInboxLeadId = leadId;
+      const myOpenSeq = ++_inboxOpenSeq;
+      // 立即同步左侧选中高亮，消除点击与加载之间的视觉错位
+      document.querySelectorAll('#inboxListScroll .list-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.inboxLeadId === String(leadId));
+      });
+      const detailPane = document.getElementById('inboxDetailPane');
+      if (detailPane) {
+        detailPane.scrollTop = 0;
+        detailPane.innerHTML = `<div style="color:var(--muted); padding:36px; text-align:center;">正在加载会话与双语对照...</div>`;
+      }
       try {
         const data = await apiJson(`/api/inbox/${leadId}/thread`);
+        if (myOpenSeq !== _inboxOpenSeq || selectedInboxLeadId !== leadId) return;
         const lead = data.lead;
         const msgs = data.messages || [];
         const lastInbound = [...msgs].reverse().find(m => m.direction === 'inbound') || {};
@@ -1897,13 +1922,13 @@
               <span>${escapeHtml(m.created_at)}</span>
             </div>
             <div class="dual-mail-grid" style="gap:10px;">
-              <div style="background:#f8fafc; padding:10px; border-radius:8px; border:1px solid var(--border-soft);">
+              <div style="background:#f8fafc; padding:10px; border-radius:8px; border:1px solid var(--border-soft); max-height:260px; overflow-y:auto;">
                 <div style="font-size:11px; color:var(--muted); font-weight:600; margin-bottom:4px;">外语原文</div>
-                <div dir="auto" style="white-space:pre-line; line-height:1.55; unicode-bidi:plaintext;">${escapeHtml(m.body_original)}</div>
+                <div dir="auto" style="white-space:pre-line; line-height:1.55; unicode-bidi:plaintext;">${escapeHtml(cleanMailDisplayText(m.body_original))}</div>
               </div>
-              <div style="background:#f0f7ff; padding:10px; border-radius:8px; border:1px solid #dbeafe;">
+              <div style="background:#f0f7ff; padding:10px; border-radius:8px; border:1px solid #dbeafe; max-height:260px; overflow-y:auto;">
                 <div style="font-size:11px; color:var(--primary); font-weight:600; margin-bottom:4px;">中文对照翻译</div>
-                <div style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(m.body_cn || '（此邮件暂无中文译文记录）')}</div>
+                <div style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(cleanMailDisplayText(m.body_cn) || '（此邮件暂无中文译文记录）')}</div>
               </div>
             </div>
             ${attBadgeHtml}
@@ -2807,7 +2832,8 @@
             await new Promise(resolve => setTimeout(resolve, 450));
           }
           if (newReady) {
-            location.reload();
+            // 带新版本号强刷根路径，彻底跳过 WebView2 旧 HTML/CSS 缓存防热更新后排版错乱
+            window.location.replace('/?_v=' + encodeURIComponent(latestDetectedVer || String(Date.now())));
           } else {
             showToast('后台正在重启新版本，请稍候 3 秒或手动关闭重开', true);
           }

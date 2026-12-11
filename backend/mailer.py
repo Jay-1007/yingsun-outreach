@@ -1,6 +1,7 @@
 import asyncio
 import email
 import hashlib
+import html as _html
 import imaplib
 import json
 import mimetypes
@@ -484,25 +485,34 @@ def _extract_plain_body(msg: email.message.Message) -> str:
                     payload = part.get_payload(decode=True)
                     if payload:
                         charset = part.get_content_charset() or "utf-8"
-                        html = payload.decode(charset, errors="replace")
-                        body = re.sub(r"<[^>]+>", " ", html)
+                        raw_html = payload.decode(charset, errors="replace")
+                        raw_html = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", raw_html)
+                        raw_html = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", raw_html)
+                        body = _html.unescape(re.sub(r"<[^>]+>", " ", raw_html))
                         break
     else:
         payload = msg.get_payload(decode=True)
         if payload:
             charset = msg.get_content_charset() or "utf-8"
             body = payload.decode(charset, errors="replace")
+            if msg.get_content_type() == "text/html":
+                body = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", body)
+                body = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", body)
+                body = _html.unescape(re.sub(r"<[^>]+>", " ", body))
 
+    # 还原残留 HTML 实体（如 &nbsp; / &oacute;）并折叠过量空行，防止把界面撑成空白页
+    body = _html.unescape(body).replace("\xa0", " ")
     # 剥离下方引用的长串历史原信，只聚焦客户新回复内容
     lines = []
     for ln in body.splitlines():
-        if ln.strip().startswith(">"):
+        s_ln = ln.strip()
+        if s_ln.startswith(">"):
             continue
-        if re.match(r"^On .+ wrote:$", ln.strip()) or re.match(r"^Am .+ schrieb .+:$", ln.strip()):
+        if re.match(r"^On .+ wrote:$", s_ln) or re.match(r"^Am .+ schrieb .+:$", s_ln):
             break
-        lines.append(ln)
-    cleaned = "\n".join(lines).strip()
-    return cleaned or body.strip()
+        lines.append(s_ln)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return cleaned or re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
 def _detect_auto_ack_message(from_addr: str, msg: email.message.Message, subject: str, body: str) -> bool:

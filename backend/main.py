@@ -1483,6 +1483,22 @@ async def api_get_thread(lead_id: int):
         msgs = rows_to_list(
             conn.execute("SELECT * FROM messages WHERE lead_id = ? ORDER BY id ASC", (lead_id,)).fetchall()
         )
+    # 自动去重历史上因无 Message-ID 重复入库的相同 inbound 记录，避免会话被撑爆成几百条
+    dedup_msgs: List[Dict[str, Any]] = []
+    seen_in_keys = set()
+    for m in msgs:
+        if m.get("direction") == "inbound":
+            k = (
+                (m.get("sender") or "").strip().lower(),
+                (m.get("subject") or "").strip(),
+                (m.get("body_original") or "").strip()[:180],
+            )
+            if k in seen_in_keys:
+                continue
+            seen_in_keys.add(k)
+        dedup_msgs.append(m)
+    msgs = dedup_msgs
+
     if via_person.lower() != "jay":
         for m in msgs:
             if m.get("ai_draft_reply") and re.search(r"(?m)^Jay\s*\|", m["ai_draft_reply"]):
@@ -2023,7 +2039,14 @@ async def serve_favicon():
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     index_file = FRONTEND_DIR / "index.html"
-    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        index_file.read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 if FRONTEND_DIR.exists():

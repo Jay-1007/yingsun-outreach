@@ -1,5 +1,6 @@
 import asyncio
 import email
+import hashlib
 import imaplib
 import json
 import mimetypes
@@ -161,11 +162,10 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
 
     with get_conn() as conn:
         cap_row = conn.execute(
-            "SELECT COALESCE(SUM(daily_limit), 0) AS total_cap FROM mail_accounts WHERE enabled = 1"
+            "SELECT COALESCE(SUM(daily_limit), 0) AS total_cap, COALESCE(SUM(sent_today), 0) AS total_sent FROM mail_accounts WHERE enabled = 1"
         ).fetchone()
         total_cap = int(cap_row["total_cap"] or 0) if cap_row else 0
-        # 约 10 小时有效海外工作窗口内从容消化完当日上限，留足 2x 余量且至少隔 45 秒不扎堆
-        global_gap_sec = 95 if total_cap <= 90 else max(45, min(95, int(18000 / max(total_cap, 1))))
+        total_sent_today = int(cap_row["total_sent"] or 0) if cap_row else 0
 
         latest_row = conn.execute(
             "SELECT last_sent_at FROM mail_accounts WHERE enabled = 1 AND last_sent_at != '' ORDER BY last_sent_at DESC LIMIT 1"
@@ -173,6 +173,17 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
         if latest_row and latest_row["last_sent_at"]:
             try:
                 last_global = datetime.strptime(latest_row["last_sent_at"], "%Y-%m-%d %H:%M:%S")
+                # 同域名多子邮箱真人随机错峰防风控（彻底告别固定 1~2 分钟机械脉冲与同分钟连发两封）：
+                # <=100 封/天池子：任意两封随机隔 4~8 分钟 (240~480s)；
+                # 101~180 封/天：随机隔 3~5.5 分钟 (180~330s)；>180 封/天：随机隔 2.5~4 分钟 (150~240s)
+                if total_cap <= 100:
+                    gap_min, gap_max = 240, 480
+                elif total_cap <= 180:
+                    gap_min, gap_max = 180, 330
+                else:
+                    gap_min, gap_max = 150, 240
+                g_rng = random.Random(f"global-gap-{today_str()}-{total_sent_today}-{latest_row['last_sent_at']}")
+                global_gap_sec = g_rng.randint(gap_min, gap_max)
                 if (now - last_global).total_seconds() < global_gap_sec:
                     return None
             except Exception:
@@ -494,14 +505,48 @@ def _extract_plain_body(msg: email.message.Message) -> str:
     return cleaned or body.strip()
 
 
-def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, str]]:
+def _detect_auto_ack_message(from_addr: str, msg: email.message.Message, subject: str, body: str) -> bool:
+    """识别客服工单自动收件确认回执 / noreply 系统自动邮件，防止误报成人工待回客户"""
+    f_low = (from_addr or "").lower()
+    if any(k in f_low for k in ("noreply", "no-reply", "donotreply", "do-not-reply", "automailer", "auto-reply", "autoreply")):
+        return True
+    auto_sub = str(msg.get("Auto-Submitted") or "").strip().lower()
+    if auto_sub and auto_sub != "no":
+        return True
+    if str(msg.get("X-Autoreply") or "").strip().lower() in ("yes", "1", "true"):
+        return True
+    if str(msg.get("X-Auto-Response-Suppress") or "").strip():
+        return True
+    prec = str(msg.get("Precedence") or "").strip().lower()
+    if prec in ("auto_reply", "junk", "bulk", "list"):
+        return True
+
+    blob = f"{subject or ''}\n{(body or '')[:1200]}".lower()
+    auto_phrases = (
+        "wiadomość wysyłana automatycznie",
+        "wiadomosc wysylana automatycznie",
+        "potwierdzenie dostarczenia",
+        "automatically generated",
+        "this is an automated message",
+        "do not reply to this email",
+        "please do not reply",
+        "we have received your message",
+        "ticket has been created",
+        "dziękujemy za kontakt",
+    )
+    if any(p in blob for p in auto_phrases):
+        return True
+    return False
+
+
+def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
     email_addr = account["email"].strip().lower()
     pwd = clean_app_password(account["app_password"])
     imap_host = account.get("imap_host") or "imap.gmail.com"
     imap_port = int(account.get("imap_port") or 993)
 
     since_date = (datetime.now() - timedelta(days=4)).strftime("%d-%b-%Y")
-    items: List[Dict[str, str]] = []
+    items: List[Dict[str, Any]] = []
 
     imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=_make_ssl_context(ignore_eof=True))
     try:
@@ -523,18 +568,27 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, str]]:
             from_addr = (from_addr or "").strip().lower()
             if not from_addr or from_addr == email_addr:
                 continue
-            msg_id_hdr = (msg.get("Message-ID") or "").strip()
+            raw_msg_id = (msg.get("Message-ID") or "").strip()
+            date_hdr = (msg.get("Date") or "").strip()
             in_reply_to = (msg.get("In-Reply-To") or "").strip()
             subj = _decode_mime_words(msg.get("Subject", ""))
             body = _extract_plain_body(msg)
+            # 若发件方服务器未附带 Message-ID，必须用不可变邮件指纹替代当前时间，彻底防止每 90 秒重复刷屏！
+            if raw_msg_id:
+                stable_msg_id = raw_msg_id
+            else:
+                fp_src = f"{email_addr}|{from_addr}|{date_hdr}|{subj}|{body[:300]}".encode("utf-8", errors="ignore")
+                stable_msg_id = "fp-" + hashlib.sha256(fp_src).hexdigest()[:24]
+            is_auto_ack = _detect_auto_ack_message(from_addr, msg, subj, body)
             items.append(
                 {
                     "from_email": from_addr,
                     "from_domain": extract_root_domain(from_addr.split("@")[-1]) if "@" in from_addr else "",
                     "subject": subj,
                     "body": body[:4000],
-                    "message_id": msg_id_hdr,
+                    "message_id": stable_msg_id,
                     "in_reply_to": in_reply_to,
+                    "is_auto_ack": is_auto_ack,
                 }
             )
     finally:

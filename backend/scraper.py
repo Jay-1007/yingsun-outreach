@@ -24,6 +24,7 @@ PLATFORM_BLOCKLIST = {
     "exportersindia.com", "tradewheel.com", "ecplaza.net", "hktdc.com", "cantonfair.org.cn",
     "diytrade.com", "yellowpages.com", "dnb.com", "zoominfo.com", "crunchbase.com",
     "volza.com", "panjiva.com", "importgenius.com", "zauba.com", "tradeatlas.com", "noon.com",
+    "empik.com", "ceneo.pl", "olx.pl", "morele.net", "castorama.pl", "leroymerlin.pl", "obi.pl", "allegro.com",
 }
 
 # 强主权专属国别顶级域名（不含 .com/.net/.org/.co/.io/.ai 等国际通用后缀），用于防止单国任务混入他国公司
@@ -53,21 +54,24 @@ FAKE_EMAIL_DOMAINS = {
 INVALID_EMAIL_PREFIXES = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
     "privacy", "dataprivacy", "data-privacy", "data.privacy", "data_privacy", "dataprotection", "data-protection",
-    "privacidade", "gdpr", "lgpd", "dpo", "rodo", "datenschutz", "encarregado", "compliance", "legal", "juridico",
+    "privacidade", "gdpr", "lgpd", "dpo", "rodo", "iod", "iodo", "ado", "daneosobowe", "dane.osobowe", "dane_osobowe",
+    "ochronadanych", "ochrona.danych", "dsb", "datenschutz", "datenschutzbeauftragter", "rgpd", "cnil",
+    "encarregado", "compliance", "legal", "juridico", "reklamacje", "skargi", "zwroty",
     "unsubscribe", "optout", "abuse", "postmaster", "webmaster", "hostmaster", "security", "dmca",
     "jobs", "career", "careers", "vagas", "rh", "curriculo", "curriculos", "trabalhe", "talentos",
     "recrutamento", "selecao", "estagio", "karriere", "bewerbung", "rekrutacja", "praca", "emploi", "presse", "imprensa",
 )
 
 INVALID_EMAIL_EXACT_LOCALS = {
-    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "sac_lgpd", "jobs", "vagas", "presse", "press", "legal",
+    "hr", "rh", "pr", "dpo", "lgpd", "gdpr", "rodo", "iod", "iodo", "ado", "dsb", "rgpd", "cnil",
+    "sac_lgpd", "jobs", "vagas", "presse", "press", "legal", "reklamacje", "skargi", "zwroty",
     "name", "yourname", "your.name", "username", "user", "email", "youremail",
     "john.doe", "johndoe", "jane.doe", "janedoe", "placeholder", "example", "sample", "test", "demo",
     "firstname", "lastname", "first.last",
 }
 
 INVALID_EMAIL_CONTAINS = (
-    "privacy", "privacidade", "dataprotect", "datenschutz", "gdpr", "lgpd",
+    "privacy", "privacidade", "dataprotect", "datenschutz", "gdpr", "lgpd", "rodo", "daneosobowe", "ochronadanych",
     "noreply", "no-reply", "donotreply", "do-not-reply", "unsubscribe", "mailer-daemon",
     "recrutamento", "curriculo",
 )

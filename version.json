@@ -1,11 +1,14 @@
 {
-  "version": "1.5.4",
+  "version": "1.5.5",
   "platform": "windows-x64",
-  "build_date": "2026-12-09",
+  "build_date": "2026-12-11",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "客户回信工作台新增抄送(CC)功能，支持逗号/分号分隔多个抄送邮箱及一键提取客户来信中的关联邮箱快捷填入，SMTP标准Cc头投递并在往来对话与发件记录中清晰留痕"
+    "彻底修复无Message-ID回信重复刷屏并静默过滤noreply自动送达回执",
+    "任务达目标家数(如65家)立即硬封顶并释放富余缓冲不再超招超发",
+    "多子邮箱全域改为随机4~8分钟真人错峰间隔杜绝同分钟连发",
+    "新增波兰GDPR隐私官邮箱(iodo/ado/iod)与empik等大型B2C平台封禁"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -14,12 +17,12 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
-    "backend/mailer.py": "708ff4c328af5781bec8bc98c9290fd7c416967c700238c6292129583f42172a",
-    "backend/main.py": "39400e77e02c4e82cb1da1dabb7f528988461cbfeb25d5da0ec9e238705c157d",
+    "backend/mailer.py": "ee7bce7e7d616e61733656efaf3f5c842882739315e5c5da181f009295486376",
+    "backend/main.py": "101047563f4e0774c36a2e821b4dd9b67822d58cb69395f6fd974f8269aae612",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
-    "backend/scraper.py": "93d440ea684be4b0911bd6999527ef453c8b9893af9fdfdd1f9e1e44aa704a19",
+    "backend/scraper.py": "7ec037eaf08a70227632cb4b494e1670c9bb372fe87f82bd37d402f845b965aa",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "e347b8c7dc731eefd0b9b263faf433d3e4fc5709ba7168d240d2a36f9c601c7b",
+    "backend/worker.py": "eaf37d8cb20d233d433026f7b7b2be02f326b18e05329d448451a3c584a52b40",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "b92a3e14f33b4ecf204c89667c995b6af0379acde4e8c13e40b07750e6b2940a"

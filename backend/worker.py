@@ -316,9 +316,22 @@ class AutopilotWorker:
                 ).fetchone()["c"]
 
             if qualified_cnt >= target_limit:
+                cleared_buf = 0
                 with get_conn() as conn:
                     conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
-                add_log("目标达成", f"已完成任务目标：实打实筛满 {qualified_cnt} 家带有效活邮箱的可用买家！", "success")
+                    cur_clr = conn.execute(
+                        """
+                        UPDATE leads
+                        SET status = 'filtered', grade = 'C',
+                            grade_reason = '本次搜客任务已达目标家数收官，自动释放多余待抓候选缓冲（防止超额发信）'
+                        WHERE product_id = ? AND created_at >= ? AND COALESCE(batch_id, 0) = 0
+                          AND status IN ('discovered', 'scraped')
+                        """,
+                        (task["product_id"], task["created_at"]),
+                    )
+                    cleared_buf = cur_clr.rowcount or 0
+                buf_tip = f"（已自动释放 {cleared_buf} 家多余缓冲候选，绝不超额发信）" if cleared_buf else ""
+                add_log("目标达成", f"已完成任务目标：实打实筛满 {qualified_cnt}/{target_limit} 家带有效活邮箱的可用买家！{buf_tip}", "success")
                 return False
 
             # 若手头待抓取/待分级的候选网站加上已合格数已够目标值，先把手头网站消化完再决定要不要搜下一条词（省搜索额度）
@@ -436,8 +449,12 @@ class AutopilotWorker:
         effective_country = pinned_task_cfg["country"] if pinned_task_cfg else q_obj["country"]
         effective_lang = pinned_task_cfg["lang"] if pinned_task_cfg else q_obj["language"]
 
-        # 每次搜回一批候选网站（允许比剩余缺口多抓一倍余量以抵消无邮箱损耗）
-        batch_cap = max(12, target_limit * 2) if target_limit > 0 else 25
+        # 按『真实剩余缺口』动态收窄入库量，避免最后差 5 家却一口气塞进 100 家缓冲导致超标
+        if target_limit > 0:
+            remaining_need = max(1, target_limit - qualified_cnt - pending_digest_cnt)
+            batch_cap = min(22, max(6, remaining_need * 2))
+        else:
+            batch_cap = 25
         for it in items:
             if added >= batch_cap:
                 break
@@ -714,6 +731,56 @@ class AutopilotWorker:
                 )
         return True
 
+    def _enforce_latest_task_cap_if_reached(self, product_id: int) -> bool:
+        """
+        检查当前产品线最新一条设了目标家数（如 65 家）的非海关搜客任务是否已满额。
+        若已达到 target_limit，立即结束任务并清理该任务之后多余的 discovered/scraped 缓冲，杜绝要 65 家跑出 96 家！
+        """
+        cleared_cnt = 0
+        reached_info = None
+        with get_conn() as conn:
+            t_row = conn.execute(
+                "SELECT id, user_prompt, queries_json, status, created_at FROM search_tasks WHERE product_id = ? ORDER BY id DESC LIMIT 1",
+                (product_id,),
+            ).fetchone()
+            if not t_row:
+                return False
+            try:
+                raw_q = json.loads(t_row["queries_json"] or "[]")
+            except Exception:
+                raw_q = []
+            t_lim = max(
+                int(raw_q.get("target_lead_limit") or 0) if isinstance(raw_q, dict) else 0,
+                _extract_target_limit_from_prompt(t_row["user_prompt"] or ""),
+            )
+            if t_lim <= 0:
+                return False
+            q_cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND created_at >= ? AND COALESCE(batch_id, 0) = 0 AND grade IN ('A', 'B')",
+                (product_id, t_row["created_at"]),
+            ).fetchone()["c"]
+            if q_cnt >= t_lim:
+                if t_row["status"] in ("pending", "running"):
+                    conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (t_row["id"],))
+                cur_clr = conn.execute(
+                    """
+                    UPDATE leads
+                    SET status = 'filtered', grade = 'C',
+                        grade_reason = '本次搜客任务已达目标家数收官，自动释放多余待抓候选缓冲（防止超额发信）'
+                    WHERE product_id = ? AND created_at >= ? AND COALESCE(batch_id, 0) = 0
+                      AND status IN ('discovered', 'scraped')
+                    """,
+                    (product_id, t_row["created_at"]),
+                )
+                cleared_cnt = cur_clr.rowcount or 0
+                if cleared_cnt > 0 or t_row["status"] in ("pending", "running"):
+                    reached_info = (q_cnt, t_lim, cleared_cnt)
+        if reached_info:
+            qc, tl, cc = reached_info
+            add_log("目标封顶", f"任务已精准筛满 {qc}/{tl} 家可用买家，已立即停止继续评级并释放 {cc} 家富余缓冲网站", "success")
+            return True
+        return False
+
     async def _step_ai_grade_one_lead(self) -> bool:
         if not get_setting("gemini_api_key", "").strip():
             return False
@@ -726,6 +793,10 @@ class AutopilotWorker:
             )
         if not lead:
             return False
+
+        # 若该线索属于普通搜客任务（非海关导入），先检查任务是否已经满额（例如已满 65 家），满额立即收官停跑！
+        if int(lead.get("batch_id") or 0) == 0 and self._enforce_latest_task_cap_if_reached(int(lead["product_id"])):
+            return True
 
         product = get_active_product()
         with get_conn() as conn:
@@ -855,6 +926,8 @@ class AutopilotWorker:
                 f"完成 {lead['company_name']} ({country_cn}) 背调 → 【{grade}级】{reason_txt[:45]}（已生成{lang_name}{angle_cn}）",
                 "success" if grade == "A" else "info",
             )
+            if batch_id == 0:
+                self._enforce_latest_task_cap_if_reached(int(lead["product_id"]))
         return True
 
     async def _step_dispatch_one_email(self) -> bool:
@@ -1068,62 +1141,98 @@ class AutopilotWorker:
                 continue
 
             for item in inbox_items:
-                msg_id_hdr = item.get("message_id") or ""
+                msg_id_hdr = (item.get("message_id") or "").strip()
                 from_em = item.get("from_email") or ""
                 from_dom = item.get("from_domain") or ""
+                subj_txt = (item.get("subject") or "").strip()
+                body_txt = (item.get("body") or "").strip()
+                is_auto_ack = bool(item.get("is_auto_ack"))
                 if not from_em:
                     continue
 
                 pending_logs: list = []
                 lead_row = None
                 is_bounce_mail = False
+                already_seen = False
                 with get_conn() as conn:
                     if msg_id_hdr:
                         exists = conn.execute(
                             "SELECT id FROM messages WHERE message_id_header = ? LIMIT 1", (msg_id_hdr,)
                         ).fetchone()
                         if exists:
-                            continue
+                            already_seen = True
 
-                    # 自动识别系统退信通知 (Mailer-Daemon / Postmaster) 并剔除无效死信客户！
-                    if any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@")) or "delivery status notification" in (item.get("subject") or "").lower():
-                        is_bounce_mail = True
-                        import re as _re
-                        bounced_addrs = set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}", item.get("body") or ""))
-                        for b_addr in bounced_addrs:
-                            b_low = b_addr.lower()
-                            if b_low == acc["email"].lower():
-                                continue
-                            b_lead = conn.execute("SELECT id, company_name FROM leads WHERE lower(email) = ? LIMIT 1", (b_low,)).fetchone()
-                            if b_lead:
-                                conn.execute(
-                                    "UPDATE leads SET status = 'filtered', grade = 'C', next_action_at = '', grade_reason = '发信后收到系统退信(邮箱地址不存在)，已自动剔除停发' WHERE id = ?",
-                                    (b_lead["id"],),
-                                )
-                                if msg_id_hdr:
+                    if not already_seen:
+                        # 自动识别系统退信通知 (Mailer-Daemon / Postmaster) 并剔除无效死信客户！
+                        if any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@")) or "delivery status notification" in subj_txt.lower():
+                            is_bounce_mail = True
+                            import re as _re
+                            bounced_addrs = set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}", body_txt))
+                            for b_addr in bounced_addrs:
+                                b_low = b_addr.lower()
+                                if b_low == acc["email"].lower():
+                                    continue
+                                b_lead = conn.execute("SELECT id, company_name FROM leads WHERE lower(email) = ? LIMIT 1", (b_low,)).fetchone()
+                                if b_lead:
                                     conn.execute(
-                                        "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, 'bounce', 'bounce', ?, ?)",
-                                        (b_lead["id"], acc["id"], from_em, acc["email"], item.get("subject", ""), msg_id_hdr, now_str()),
+                                        "UPDATE leads SET status = 'filtered', grade = 'C', next_action_at = '', grade_reason = '发信后收到系统退信(邮箱地址不存在)，已自动剔除停发' WHERE id = ?",
+                                        (b_lead["id"],),
                                     )
-                                pending_logs.append(("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn"))
+                                    if msg_id_hdr:
+                                        conn.execute(
+                                            "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, 'bounce', 'bounce', ?, ?)",
+                                            (b_lead["id"], acc["id"], from_em, acc["email"], subj_txt, msg_id_hdr, now_str()),
+                                        )
+                                    pending_logs.append(("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn"))
 
-                    if not is_bounce_mail:
-                        # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
-                        lead_row = conn.execute(
-                            "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)
-                        ).fetchone()
-                        if not lead_row and from_dom and from_dom not in ("gmail.com", "yahoo.com", "hotmail.com", "outlook.com"):
+                        if not is_bounce_mail:
+                            # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
                             lead_row = conn.execute(
-                                "SELECT * FROM leads WHERE lower(domain) = ? AND status IN ('sent_1', 'sent_2', 'replied') ORDER BY id DESC LIMIT 1",
-                                (from_dom,),
+                                "SELECT * FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (from_em,)
                             ).fetchone()
+                            if not lead_row and from_dom and from_dom not in ("gmail.com", "yahoo.com", "hotmail.com", "outlook.com"):
+                                lead_row = conn.execute(
+                                    "SELECT * FROM leads WHERE lower(domain) = ? AND status IN ('sent_1', 'sent_2', 'replied') ORDER BY id DESC LIMIT 1",
+                                    (from_dom,),
+                                ).fetchone()
+                            # 二重内容防重：即使外部邮件无 Message-ID 或经转发改头，只要同一客户+发件人+标题+正文前160字已入库，绝不重复触发！
+                            if lead_row:
+                                dup_msg = conn.execute(
+                                    """
+                                    SELECT id FROM messages
+                                    WHERE lead_id = ? AND direction = 'inbound' AND lower(sender) = ?
+                                      AND subject = ? AND substr(body_original, 1, 160) = ?
+                                    LIMIT 1
+                                    """,
+                                    (lead_row["id"], from_em.lower(), subj_txt, body_txt[:160]),
+                                ).fetchone()
+                                if dup_msg:
+                                    already_seen = True
 
                 for tag_s, msg_s, lvl_s in pending_logs:
                     add_log(tag_s, msg_s, lvl_s)
-                if is_bounce_mail or not lead_row:
+                if already_seen or is_bounce_mail or not lead_row:
                     continue
 
                 lead = row_to_dict(lead_row)
+
+                # 系统自动送达回执 / noreply 工单确认邮件：静默归档防重，绝不误报成客户人工回信、不刷屏、不推飞书！
+                if is_auto_ack:
+                    with get_conn() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO messages (
+                                lead_id, account_id, direction, sender, recipient,
+                                subject, body_original, body_cn, intent, message_id_header, created_at
+                            ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, 'auto_ack', ?, ?)
+                            """,
+                            (
+                                lead["id"], acc["id"], from_em, acc["email"],
+                                subj_txt, body_txt, "（系统自动确认送达回执 / noreply，已静默忽略不打扰人工）", msg_id_hdr, now_str(),
+                            ),
+                        )
+                    add_log("自动回执", f"已静默过滤 {lead['company_name']} 的系统自动送达确认 ({from_em})，不打扰人工待办", "info")
+                    continue
                 # 用 AI 分析回信意图与中文翻译
                 intent = "interested"
                 summary_tag = "客户新回信"

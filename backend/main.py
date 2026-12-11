@@ -62,11 +62,11 @@ from .worker import worker
 
 
 def _need_reply_sql(alias: str = "leads") -> str:
-    """判定客户是否处于【待我方人工回复】状态：已回信 + 未手动标为已处理 + 最新一封非退信往来为客户来信(inbound)"""
+    """判定客户是否处于【待我方人工回复】状态：已回信 + 未手动标为已处理 + 最新一封非退信/非自动回执往来为客户来信(inbound)"""
     return (
         f"{alias}.status = 'replied' AND COALESCE({alias}.reply_handled, 0) = 0 "
         f"AND COALESCE((SELECT msg.direction FROM messages msg WHERE msg.lead_id = {alias}.id "
-        f"AND COALESCE(msg.intent, '') != 'bounce' ORDER BY msg.id DESC LIMIT 1), 'inbound') = 'inbound'"
+        f"AND COALESCE(msg.intent, '') NOT IN ('bounce', 'auto_ack') ORDER BY msg.id DESC LIMIT 1), 'inbound') = 'inbound'"
     )
 
 

@@ -578,10 +578,18 @@ _COLD_SUBJECT_PREFIX_PATTERNS = [
 ]
 
 _COLD_SUBJECT_SUFFIX_PATTERNS = [
-    re.compile(r"\s*[\(（]\s*(?:pro[sś]ba\s+o\s+przekierowanie|przekierowanie|do\s+dzia[lł]u\s+zakup[oó]w)\s*[\)）]\s*$", re.IGNORECASE),
-    re.compile(r"\s*[\(（]\s*(?:a/c\s+compras|encaminhar(?:\s+para\s+compras)?|purchasing|forward\s+to\s+purchasing|please\s+forward)\s*[\)）]\s*$", re.IGNORECASE),
-    re.compile(r"\s*[\(（]\s*(?:تحويل\s+لقسم\s+المشتريات|لقسم\s+المشتريات|طلب\s+تحويل)\s*[\)）]\s*$"),
-    re.compile(r"\s*[\(（]\s*(?:请求转发|请转采购部|转采购部)\s*[\)）]\s*$"),
+    re.compile(
+        r"\s*[\(（]\s*(?:pro[sś]ba\s+o\s+przekierowanie|przekierowanie|(?:do|dla)\s+dzia[lł]u\s+zakup[oó]w|dzia[lł]\s+zakup[oó]w|zakupy)\s*[\)）]\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\s*[\(（]\s*(?:a/c\s+(?:setor\s+de\s+)?compras|setor\s+de\s+compras|compras|encaminhar(?:\s+para\s+compras)?|purchasing|forward\s+to\s+purchasing|please\s+forward)\s*[\)）]\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\s*[\(（]\s*(?:تحويل\s+لقسم\s+المشتريات|لقسم\s+المشتريات|قسم\s+المشتريات|للمشتريات|طلب\s+تحويل|للتوريد)\s*[\)）]\s*$"
+    ),
+    re.compile(r"\s*[\(（]\s*(?:请求转发|请转采购部|转采购部|转发采购部)\s*[\)）]\s*$"),
 ]
 
 

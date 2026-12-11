@@ -1,17 +1,17 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "platform": "windows-x64",
   "build_date": "2026-12-11",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "开发信标题高打开率升级：彻底去掉生硬的「中国工厂 —」推销前缀与「（请求转发）」括号标签，改为像真人日常工作邮件的自然商务标题（正文前两句仍清晰亮明中国源头工厂与主打产品）",
-    "新增 4 套真人开场白与标题风格随机轮换（去群发指纹），防止连续开发同一国家时被 Gmail / Microsoft 365 识别为批量模板",
-    "新增代码层多语种标题防推销兜底清洗保险；全流程坚持纯正商务发信，绝不附加已读回执或追踪像素"
+    "已排队待发的历史开发信自动升级标题：更新重启后 0 成本一键洗净所有待发队列（queued/standby_b）里旧的「中国工厂 —」前缀与「（请求转发）」括号后缀",
+    "发信前增加二次兜底清洗，确保每一封即将发出的新开发信都是高打开率自然标题（已发老客户保持原线程不受影响）",
+    "延续 v1.6.0 四套真人句式随机轮换去群发指纹与多语种高打开率自然标题"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "bbc27253eac753f6f194835b31970f156483229731b9034f663b69df3241f2b6",
+    "backend/ai_engine.py": "a643dba4e30a6a8dc12f60c85ece11f96b1c38118c69cf91a63f462f849b6738",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
@@ -21,7 +21,7 @@
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "5f7e6e66bb672619900ab9c55adc3ce4526ebb79394a0da1007db416f7a0c9a0",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "d414a4e066536fbc64fbac74c596b59581d815f674297d68917ac39fba52809c",
+    "backend/worker.py": "4cf0e59213e7c6feafe65d031d8405aa52004650a8771da75f87c370e9fc9e1d",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "4cdfe56508a95fabc212c83f22525e7c092d1a294241dd4f92197cfe0a4ac4a9"

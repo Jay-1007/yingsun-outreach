@@ -14,6 +14,7 @@ from .ai_engine import (
     generate_localized_search_queries,
     get_country_profile,
     is_country_matching_target,
+    sanitize_cold_subject,
     verify_outreach_language_match,
 )
 from .config import COUNTRY_PROFILES
@@ -123,19 +124,31 @@ class AutopilotWorker:
     def start(self) -> None:
         requeued_cnt = 0
         gov_cleaned = 0
+        subj_cleaned = 0
         with get_conn() as conn:
             conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
             # 自动回炉修复待发队列里此前被抓进来的招聘/法务隐私邮箱 (如 vagas@ / lgpd@ / rh@)
             pending_rows = conn.execute(
-                "SELECT id, company_name, email FROM leads WHERE status IN ('queued', 'standby_b') AND email != ''"
+                "SELECT id, company_name, email, subject, subject_cn FROM leads WHERE status IN ('queued', 'standby_b')"
             ).fetchall()
             for pr in pending_rows:
-                if is_invalid_email_address(pr["email"]):
+                if pr["email"] and is_invalid_email_address(pr["email"]):
                     conn.execute(
                         "UPDATE leads SET status = 'discovered', email = '', grade = 'PENDING', grade_reason = '原邮箱属招聘/法务部门，已自动退回重新深挖业务邮箱' WHERE id = ?",
                         (pr["id"],),
                     )
                     requeued_cnt += 1
+                    continue
+                raw_s = pr["subject"] or ""
+                raw_scn = pr["subject_cn"] or ""
+                clean_s = sanitize_cold_subject(raw_s)
+                clean_scn = sanitize_cold_subject(raw_scn)
+                if clean_s != raw_s or clean_scn != raw_scn:
+                    conn.execute(
+                        "UPDATE leads SET subject = ?, subject_cn = ? WHERE id = ?",
+                        (clean_s, clean_scn, pr["id"]),
+                    )
+                    subj_cleaned += 1
             # 0 成本顺手淘汰队列中尚未送检的各国政府/学校网站 (.gov.br / .gob.mx 等)
             ungraded_rows = conn.execute(
                 "SELECT id, domain FROM leads WHERE status IN ('discovered', 'scraped', 'customs_need_web') AND domain != ''"
@@ -149,6 +162,8 @@ class AutopilotWorker:
                     gov_cleaned += 1
         if requeued_cnt > 0:
             add_log("队列净化", f"已自动拦截 {requeued_cnt} 家招聘/法务邮箱(vagas/lgpd)，重新为您深挖真实业务与采购邮箱", "info")
+        if subj_cleaned > 0:
+            add_log("标题优化", f"已自动清洗 {subj_cleaned} 条待发队列历史标题，去除生硬的「中国工厂 —」前缀与转发括号，提升打开率", "success")
         if gov_cleaned > 0:
             add_log("政府拦截", f"本地0成本自动清除了 {gov_cleaned} 个政府/教育站点(.gov/.gob)，不消耗 AI 额度", "info")
         if self._task is None or self._task.done():
@@ -1082,12 +1097,14 @@ class AutopilotWorker:
         followup_days = int(product.get("followup_days") or 5)
         next_follow_str = (datetime.now() + timedelta(days=followup_days)).strftime("%Y-%m-%d %H:%M:%S")
 
+        send_subject = sanitize_cold_subject(target_lead["subject"])
+        send_subject_cn = sanitize_cold_subject(target_lead.get("subject_cn", ""))
         self.current_stage = f"正在通过 {acc['email']} 向 {target_lead['company_name']} 发送开发信..."
         try:
             msg_id = await send_email_via_account(
                 acc,
                 to_email=target_lead["email"],
-                subject=target_lead["subject"],
+                subject=send_subject,
                 body_text=target_lead["body_foreign"],
             )
             rendered_sent = render_account_placeholders(target_lead["body_foreign"], acc)
@@ -1098,6 +1115,8 @@ class AutopilotWorker:
                     UPDATE leads SET
                         status = 'sent_1',
                         assigned_account_id = ?,
+                        subject = ?,
+                        subject_cn = ?,
                         body_foreign = ?,
                         body_cn = ?,
                         first_message_id = ?,
@@ -1105,7 +1124,7 @@ class AutopilotWorker:
                         next_action_at = ?
                     WHERE id = ?
                     """,
-                    (acc["id"], rendered_sent, rendered_cn, msg_id, now_str(), next_follow_str, target_lead["id"]),
+                    (acc["id"], send_subject, send_subject_cn, rendered_sent, rendered_cn, msg_id, now_str(), next_follow_str, target_lead["id"]),
                 )
                 conn.execute(
                     """
@@ -1114,7 +1133,7 @@ class AutopilotWorker:
                     """,
                     (
                         target_lead["id"], acc["id"], acc["email"], target_lead["email"],
-                        target_lead["subject"], rendered_sent, rendered_cn, msg_id, now_str(),
+                        send_subject, rendered_sent, rendered_cn, msg_id, now_str(),
                     ),
                 )
             add_log(

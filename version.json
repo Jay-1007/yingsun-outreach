@@ -1,13 +1,12 @@
 {
-  "version": "1.6.2",
+  "version": "1.6.3",
   "platform": "windows-x64",
   "build_date": "2026-12-12",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "彻底修复阿里企业邮箱系统退信漏统计问题：全面识别 no-reply@mailsupport.aliyun.com（【系统退信】退信通知）及全球 DSN 退信，精准提取被退收件人并归属到对应发信邮箱",
-    "软件升级重启后首轮巡检自动执行 14 天全量补扫，【数据看板】新增「🔄 同步退信与回信」按钮，可一键补录历史退信与最新回信",
-    "修复【客户管理】查不到「休假自动回复」明细的 Bug，并在【数据看板】把「退信」与「休假自动回复」改为可点击直达明细并附中文含义说明"
+    "大幅降低未来退信率：抓网提取邮箱时自动剥离前端黏连的 6 位以上电话号码（如 0500549990contact@alaasimah.com 自动还原为真实可用的 contact@alaasimah.com）",
+    "补全巴西葡语/西语/波兰语/德语网页假占位邮箱域名拦截（如 seu@email.com.br、empresa.com.br、domena.pl 等）"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -19,7 +18,7 @@
     "backend/mailer.py": "2621360cbdeb9e9072ba65579579be698c989b9ff01ee5cdc96963d9b929a72d",
     "backend/main.py": "375a509c113e95e8f03c91ddca324b12082f8da530a7baf870812aff5560b2af",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
-    "backend/scraper.py": "5f7e6e66bb672619900ab9c55adc3ce4526ebb79394a0da1007db416f7a0c9a0",
+    "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
     "backend/worker.py": "06d90ed900f66f041ccac90227196ba3ba5e44740c304396fd20d521c212dfb0",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",

@@ -44,10 +44,13 @@ STRICT_COUNTRY_CCTLDS: Dict[str, str] = {
 
 FAKE_EMAIL_DOMAINS = {
     "sentry.io", "sentry-next.wixpress.com", "sentry.wixpress.com", "wixpress.com",
-    "example.com", "example.org", "example.net", "mail.example.com",
+    "example.com", "example.org", "example.net", "mail.example.com", "example.co.uk", "example.de", "example.pl", "example.com.br",
     "domain.com", "domainname.com", "yourdomain.com", "yourwebsite.com", "website.com", "site.com",
     "company.com", "yourcompany.com", "companyname.com", "business.com",
     "email.com", "myemail.com", "sample.com", "placeholder.com", "yoursite.com",
+    "email.com.br", "seuemail.com.br", "empresa.com.br", "exemplo.com.br", "dominio.com.br", "site.com.br",
+    "ejemplo.com", "correo.com", "tuempresa.com", "empresa.com", "domena.pl", "firma.pl", "twojafirma.pl",
+    "beispiel.de", "musterfirma.de", "muster.de",
     "test.com", "testmail.com", "abc.com", "xyz.com", "cloudflare.com", "wordpress.org",
 }
 
@@ -496,6 +499,13 @@ def clean_and_rank_emails(raw_emails: List[str], site_domain: str = "") -> List[
         if em.endswith(bad_ext):
             continue
         local, _, dom = em.partition("@")
+        # 自动剥离网页排版导致黏连在邮箱前缀开头的 6 位以上电话号码（如 0500549990contact@alaasimah.com -> contact@alaasimah.com）
+        m_phone_glue = re.match(r"^\d{6,16}([a-z][a-z0-9._\-]{1,40})$", local)
+        if m_phone_glue and dom:
+            local = m_phone_glue.group(1)
+            em = f"{local}@{dom}"
+            if em in seen:
+                continue
         if is_invalid_email_address(em):
             continue
         seen.add(em)

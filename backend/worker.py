@@ -955,22 +955,59 @@ class AutopilotWorker:
         now_dt = datetime.now()
         now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-        # 先检查是否有到期需要发第 2 封自动跟进的老客户（未回信且已满 5 天）
-        with get_conn() as conn:
-            follow_candidates = rows_to_list(
-                conn.execute(
+        # 先检查是否有到期需要发第 2 封自动跟进的老客户（受『每日自动跟进占比上限』保护，绝不挤占新客拓客主额度；A级与高分买家优先！）
+        try:
+            fu_ratio = max(0, min(100, int(get_setting("followup_daily_ratio", "30") or "30")))
+        except Exception:
+            fu_ratio = 30
+        try:
+            fu_min_score = max(0, int(get_setting("followup_min_score", "0") or "0"))
+        except Exception:
+            fu_min_score = 0
+
+        follow_candidates = []
+        if fu_ratio > 0:
+            today_s = now_dt.strftime("%Y-%m-%d")
+            with get_conn() as conn:
+                cap_row = conn.execute(
+                    "SELECT COALESCE(SUM(daily_limit), 0) AS total_cap FROM mail_accounts WHERE enabled = 1"
+                ).fetchone()
+                total_daily_cap = int(cap_row["total_cap"] or 0) if cap_row else 0
+                fu_sent_today = conn.execute(
                     """
-                    SELECT * FROM leads
-                    WHERE status = 'sent_1'
-                      AND replied_at = ''
-                      AND next_action_at != ''
-                      AND next_action_at <= ?
-                      AND followup_body_foreign != ''
-                    ORDER BY next_action_at ASC LIMIT 8
+                    SELECT COUNT(*) AS c FROM messages
+                    WHERE direction = 'outbound'
+                      AND substr(created_at, 1, 10) = ?
+                      AND (intent = 'followup' OR (lower(subject) LIKE 're:%' AND lead_id IN (SELECT id FROM leads WHERE status = 'sent_2')))
                     """,
-                    (now_s,),
-                ).fetchall()
-            )
+                    (today_s,),
+                ).fetchone()["c"]
+                has_queued_new = (
+                    conn.execute(
+                        "SELECT 1 FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' LIMIT 1"
+                    ).fetchone()
+                    is not None
+                )
+                max_fu_today = max(1, round(total_daily_cap * fu_ratio / 100.0)) if total_daily_cap > 0 else 0
+                allow_followup = (fu_sent_today < max_fu_today) or (not has_queued_new)
+
+                if allow_followup:
+                    fu_sql = """
+                        SELECT * FROM leads
+                        WHERE status = 'sent_1'
+                          AND replied_at = ''
+                          AND next_action_at != ''
+                          AND next_action_at <= ?
+                          AND followup_body_foreign != ''
+                    """
+                    fu_params: list = [now_s]
+                    if fu_min_score >= 900:
+                        fu_sql += " AND grade = 'A'"
+                    elif fu_min_score > 0:
+                        fu_sql += " AND (grade = 'A' OR score >= ?)"
+                        fu_params.append(fu_min_score)
+                    fu_sql += " ORDER BY CASE WHEN grade = 'A' THEN 0 ELSE 1 END, score DESC, next_action_at ASC LIMIT 12"
+                    follow_candidates = rows_to_list(conn.execute(fu_sql, tuple(fu_params)).fetchall())
 
         for fc in follow_candidates:
             if not is_customer_daytime(fc.get("country", "")):
@@ -996,15 +1033,15 @@ class AutopilotWorker:
                     )
                     conn.execute(
                         """
-                        INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
-                        VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, intent, message_id_header, created_at)
+                        VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, 'followup', ?, ?)
                         """,
                         (
                             fc["id"], acc["id"], acc["email"], fc["email"],
                             subj, rendered_fu_foreign, rendered_fu_cn, msg_id, now_str(),
                         ),
                     )
-                add_log("自动跟进", f"使用原账号 {acc['email']} 向 {fc['company_name']} 发送了第 2 封母语跟进信", "info")
+                add_log("自动跟进", f"使用原账号 {acc['email']} 向 {fc['company_name']} ({fc.get('grade', 'B')}级·{fc.get('score', 0)}分) 发送了第 2 封母语跟进信", "info")
                 return True
             except Exception as exc:
                 cool_s = mark_account_temporary_error(acc["id"], str(exc))

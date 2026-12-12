@@ -1,12 +1,13 @@
 {
-  "version": "1.6.3",
+  "version": "1.6.4",
   "platform": "windows-x64",
   "build_date": "2026-12-12",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "大幅降低未来退信率：抓网提取邮箱时自动剥离前端黏连的 6 位以上电话号码（如 0500549990contact@alaasimah.com 自动还原为真实可用的 contact@alaasimah.com）",
-    "补全巴西葡语/西语/波兰语/德语网页假占位邮箱域名拦截（如 seu@email.com.br、empresa.com.br、domena.pl 等）"
+    "新增「每日自动跟进占比上限（默认30%，可自由调0~100%）」与「自动跟进客户筛选（A级与高分优先）」，死保70%额度专供新客拓展绝不挤占（手头无待发新客时自动消化多余跟进）",
+    "多邮箱矩阵自适应错峰提速：在线邮箱≥15个或日总量>180封时，全域错峰自动优化为2~4分钟随机，单号自身仍严守15~30分钟冷却，轻松吃满200+封/天",
+    "【系统设置】每个邮箱卡片新增独立「改上限」按钮，方便新号预热设5~8封、老号设12~15封精细养号"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -15,14 +16,14 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
-    "backend/mailer.py": "2621360cbdeb9e9072ba65579579be698c989b9ff01ee5cdc96963d9b929a72d",
-    "backend/main.py": "375a509c113e95e8f03c91ddca324b12082f8da530a7baf870812aff5560b2af",
+    "backend/mailer.py": "9d3adf5c0565712cf0c773893a498e5c24929bd4eea6f5d9c0abfbef1baac04a",
+    "backend/main.py": "f2b78c541d683a7a3e3892ff2a5cd1b95b7eda1b027d7bc870cd9694bd89f36b",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "06d90ed900f66f041ccac90227196ba3ba5e44740c304396fd20d521c212dfb0",
+    "backend/worker.py": "ed2c2020429b99239b0151840858e387f323a99fc7f6dab08c7f418b035680b3",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "d3d7eb35b650440163a0737b05e2aabb67aca9cfa78f9107af0bed1ab6a066e4"
+    "frontend/index.html": "076a4606a20df85082292b5875ed5103dc4a3a544b31cfb88c84c57535c18a9e"
   }
 }

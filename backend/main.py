@@ -1885,6 +1885,25 @@ async def api_batch_add_accounts(req: BatchMailAccountReq):
     }
 
 
+class SingleQuotaReq(BaseModel):
+    daily_limit: int
+
+
+@app.post("/api/accounts/{acc_id}/quota")
+async def api_update_single_quota(acc_id: int, req: SingleQuotaReq):
+    lim = max(1, min(100, int(req.daily_limit)))
+    with get_conn() as conn:
+        row = conn.execute("SELECT email FROM mail_accounts WHERE id = ?", (acc_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "账号不存在")
+        conn.execute("UPDATE mail_accounts SET daily_limit = ? WHERE id = ?", (lim, acc_id))
+        total_cap = conn.execute(
+            "SELECT COALESCE(SUM(daily_limit), 0) AS c FROM mail_accounts WHERE enabled = 1"
+        ).fetchone()["c"]
+    add_log("单号调额", f"已将 {row['email']} 的每日上限调整为 {lim} 封/天（当前全池日总上限：{total_cap} 封）", "info")
+    return {"ok": True, "email": row["email"], "daily_limit": lim, "total_daily_cap": int(total_cap)}
+
+
 @app.post("/api/accounts/bulk_quota")
 async def api_bulk_update_quota(req: BulkQuotaReq):
     lim = max(1, min(100, int(req.daily_limit)))

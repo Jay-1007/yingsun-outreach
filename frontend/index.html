@@ -918,6 +918,21 @@
                     <input id="setRespectTz" type="checkbox" checked /> 按客户国家白天上班时间发信
                   </label>
                 </div>
+                <div style="display:grid; grid-template-columns:1fr 1.4fr; gap:10px; padding-top:6px; border-top:1px dashed var(--border);">
+                  <div>
+                    <label class="label">每日自动跟进占比上限 (%) <span style="color:var(--muted); font-weight:400;">(0=暂停)</span></label>
+                    <input id="setFollowupRatio" type="number" min="0" max="100" class="input" value="30" />
+                    <div style="font-size:11px; color:var(--muted); margin-top:3px;">默认 30%，其余 70% 死保新客拓展绝不挤占</div>
+                  </div>
+                  <div>
+                    <label class="label">第 2 封自动跟进客户筛选（A级与高分优先）</label>
+                    <select id="setFollowupMinScore" class="input">
+                      <option value="0">全部未回客户（A级与高分优先）</option>
+                      <option value="75">仅跟进 A 级与 ≥75 分精准买家</option>
+                      <option value="900">仅跟进 A 级一手采购大买家</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2412,6 +2427,10 @@
         document.getElementById('setSerperKey').value = s.serper_api_key || '';
         document.getElementById('setPreventSleep').checked = s.prevent_sleep !== '0';
         document.getElementById('setRespectTz').checked = s.respect_timezone !== '0';
+        const fuRatioEl = document.getElementById('setFollowupRatio');
+        if (fuRatioEl) fuRatioEl.value = (s.followup_daily_ratio !== undefined && s.followup_daily_ratio !== '') ? s.followup_daily_ratio : '30';
+        const fuMinEl = document.getElementById('setFollowupMinScore');
+        if (fuMinEl) fuMinEl.value = (s.followup_min_score !== undefined && s.followup_min_score !== '') ? s.followup_min_score : '0';
         document.getElementById('setWebhookUrl').value = s.webhook_url || '';
         document.getElementById('setUpdateUrl').value = s.update_manifest_url || '';
 
@@ -2444,6 +2463,7 @@
                 </div>
               </div>
               <div style="display:flex; gap:6px;">
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="editSingleQuota(${a.id}, '${escapeHtml(a.email)}', ${a.daily_limit})">改上限</button>
                 <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="testMailAcc(${a.id})">测试连接</button>
                 <button class="btn btn-secondary" style="padding:4px 9px; font-size:11.5px;" onclick="toggleMailAcc(${a.id})">${a.enabled ? '暂停' : '启用'}</button>
                 <button class="btn btn-danger" style="padding:4px 9px; font-size:11.5px;" onclick="deleteMailAcc(${a.id})">删除</button>
@@ -2514,6 +2534,26 @@
       document.getElementById('bqMin').value = minI;
       document.getElementById('bqMax').value = maxI;
       applyBulkQuota();
+    }
+
+    async function editSingleQuota(accId, emailAddr, currentLimit) {
+      const raw = prompt(`修改 ${emailAddr} 的每日发信上限（封/天）：\n建议新号前 4 天设为 5~8 封，老号设为 10~15 封`, String(currentLimit || 10));
+      if (raw === null) return;
+      const lim = parseInt(String(raw).trim(), 10);
+      if (!Number.isFinite(lim) || lim < 1 || lim > 100) {
+        return showToast('请输入 1~100 之间的整数上限', true);
+      }
+      try {
+        const res = await apiJson(`/api/accounts/${accId}/quota`, {
+          method: 'POST',
+          body: JSON.stringify({ daily_limit: lim })
+        });
+        showToast(`已将 ${emailAddr} 调整为 ${res.daily_limit} 封/天（全池总上限：${res.total_daily_cap} 封/天）`);
+        loadSettingsForm();
+        refreshOverview();
+      } catch (e) {
+        showToast(e.message, true);
+      }
     }
 
     async function applyBulkQuota() {
@@ -2717,6 +2757,8 @@
         serper_api_key: document.getElementById('setSerperKey').value.trim(),
         prevent_sleep: document.getElementById('setPreventSleep').checked ? '1' : '0',
         respect_timezone: document.getElementById('setRespectTz').checked ? '1' : '0',
+        followup_daily_ratio: String(Math.max(0, Math.min(100, parseInt(document.getElementById('setFollowupRatio')?.value || '30', 10) || 0))),
+        followup_min_score: String(document.getElementById('setFollowupMinScore')?.value || '0'),
         webhook_url: document.getElementById('setWebhookUrl').value.trim(),
         update_manifest_url: document.getElementById('setUpdateUrl').value.trim()
       };

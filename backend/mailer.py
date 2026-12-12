@@ -163,8 +163,9 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
 
     with get_conn() as conn:
         cap_row = conn.execute(
-            "SELECT COALESCE(SUM(daily_limit), 0) AS total_cap, COALESCE(SUM(sent_today), 0) AS total_sent FROM mail_accounts WHERE enabled = 1"
+            "SELECT COUNT(*) AS enabled_cnt, COALESCE(SUM(daily_limit), 0) AS total_cap, COALESCE(SUM(sent_today), 0) AS total_sent FROM mail_accounts WHERE enabled = 1"
         ).fetchone()
+        enabled_cnt = int(cap_row["enabled_cnt"] or 0) if cap_row else 0
         total_cap = int(cap_row["total_cap"] or 0) if cap_row else 0
         total_sent_today = int(cap_row["total_sent"] or 0) if cap_row else 0
 
@@ -174,15 +175,16 @@ def pick_available_account(locked_account_id: int = 0, product_id: int = 0) -> O
         if latest_row and latest_row["last_sent_at"]:
             try:
                 last_global = datetime.strptime(latest_row["last_sent_at"], "%Y-%m-%d %H:%M:%S")
-                # 同域名多子邮箱真人随机错峰防风控（彻底告别固定 1~2 分钟机械脉冲与同分钟连发两封）：
-                # <=100 封/天池子：任意两封随机隔 4~8 分钟 (240~480s)；
-                # 101~180 封/天：随机隔 3~5.5 分钟 (180~330s)；>180 封/天：随机隔 2.5~4 分钟 (150~240s)
-                if total_cap <= 100:
-                    gap_min, gap_max = 240, 480
-                elif total_cap <= 180:
-                    gap_min, gap_max = 180, 330
+                # 多邮箱自适应真人随机错峰：
+                # >=15 个号或 >180 封/天：全域每封随机隔 2~4 分钟 (120~240s)，单号自身仍严守 15~30 分钟冷却，白天轻松吃满 200+ 封；
+                # 10~14 个号或 101~180 封/天：随机隔 2.5~4.6 分钟 (150~280s)；
+                # <=9 个号且 <=100 封/天：随机隔 4~8 分钟 (240~480s)
+                if enabled_cnt >= 15 or total_cap > 180:
+                    gap_min, gap_max = 120, 240
+                elif enabled_cnt >= 10 or total_cap > 100:
+                    gap_min, gap_max = 150, 280
                 else:
-                    gap_min, gap_max = 150, 240
+                    gap_min, gap_max = 240, 480
                 g_rng = random.Random(f"global-gap-{today_str()}-{total_sent_today}-{latest_row['last_sent_at']}")
                 global_gap_sec = g_rng.randint(gap_min, gap_max)
                 if (now - last_global).total_seconds() < global_gap_sec:

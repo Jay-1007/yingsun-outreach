@@ -1,13 +1,13 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "platform": "windows-x64",
-  "build_date": "2026-12-11",
+  "build_date": "2026-12-12",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "已排队待发的历史开发信自动升级标题：更新重启后 0 成本一键洗净所有待发队列（queued/standby_b）里旧的「中国工厂 —」前缀与「（请求转发）」括号后缀",
-    "发信前增加二次兜底清洗，确保每一封即将发出的新开发信都是高打开率自然标题（已发老客户保持原线程不受影响）",
-    "延续 v1.6.0 四套真人句式随机轮换去群发指纹与多语种高打开率自然标题"
+    "彻底修复阿里企业邮箱系统退信漏统计问题：全面识别 no-reply@mailsupport.aliyun.com（【系统退信】退信通知）及全球 DSN 退信，精准提取被退收件人并归属到对应发信邮箱",
+    "软件升级重启后首轮巡检自动执行 14 天全量补扫，【数据看板】新增「🔄 同步退信与回信」按钮，可一键补录历史退信与最新回信",
+    "修复【客户管理】查不到「休假自动回复」明细的 Bug，并在【数据看板】把「退信」与「休假自动回复」改为可点击直达明细并附中文含义说明"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -16,14 +16,14 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
-    "backend/mailer.py": "0dd27fa6c019afa38c17bd60484cac3854797e8787445b6a1986b74ba09302d2",
-    "backend/main.py": "5c18d424b73eaa428e434b6fd65794e2061b3beba87096827834f0433cdd4cc8",
+    "backend/mailer.py": "2621360cbdeb9e9072ba65579579be698c989b9ff01ee5cdc96963d9b929a72d",
+    "backend/main.py": "375a509c113e95e8f03c91ddca324b12082f8da530a7baf870812aff5560b2af",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "5f7e6e66bb672619900ab9c55adc3ce4526ebb79394a0da1007db416f7a0c9a0",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "4cf0e59213e7c6feafe65d031d8405aa52004650a8771da75f87c370e9fc9e1d",
+    "backend/worker.py": "06d90ed900f66f041ccac90227196ba3ba5e44740c304396fd20d521c212dfb0",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "4cdfe56508a95fabc212c83f22525e7c092d1a294241dd4f92197cfe0a4ac4a9"
+    "frontend/index.html": "d3d7eb35b650440163a0737b05e2aabb67aca9cfa78f9107af0bed1ab6a066e4"
   }
 }

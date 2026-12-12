@@ -549,13 +549,157 @@ def _detect_auto_ack_message(from_addr: str, msg: email.message.Message, subject
     return False
 
 
-def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _extract_bounce_extra_text(msg: email.message.Message) -> str:
+    """提取标准退信(DSN)里的 message/delivery-status、text/rfc822-headers 与内嵌原信头，防止漏抓被退收件人"""
+    chunks: List[str] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = (part.get_content_type() or "").lower()
+            if ctype in ("message/delivery-status", "text/rfc822-headers"):
+                payload = part.get_payload(decode=True)
+                if payload:
+                    chunks.append(payload.decode(part.get_content_charset() or "utf-8", errors="replace"))
+                else:
+                    raw_p = part.get_payload()
+                    if isinstance(raw_p, list):
+                        for sub in raw_p:
+                            chunks.append(str(sub))
+                    elif raw_p:
+                        chunks.append(str(raw_p))
+            elif ctype == "message/rfc822":
+                raw_p = part.get_payload()
+                if isinstance(raw_p, list):
+                    for sub in raw_p[:1]:
+                        if isinstance(sub, email.message.Message):
+                            for hdr_k in ("To", "Cc", "Delivered-To", "Subject"):
+                                hv = sub.get(hdr_k)
+                                if hv:
+                                    chunks.append(f"{hdr_k}: {_decode_mime_words(str(hv))}")
+    return "\n".join(chunks)[:3000]
+
+
+_BOUNCE_SENDER_TOKENS = (
+    "mailer-daemon@",
+    "mail-daemon@",
+    "postmaster@",
+    "mailsupport.aliyun.com",
+    "system@qiye.aliyun.com",
+    "bounce@",
+    "bounces@",
+    "bouncer@",
+    "returned@",
+    "maildelivery@",
+)
+
+_BOUNCE_SUBJECT_TOKENS = (
+    "系统退信",
+    "退信通知",
+    "退信",
+    "邮件被退回",
+    "delivery status notification",
+    "undelivered mail",
+    "mail delivery failed",
+    "failure notice",
+    "returned mail",
+    "delivery failure",
+    "message not delivered",
+    "undeliverable",
+    "returned to sender",
+    "nicht zustellbar",
+    "nie dostarczono",
+    "falha na entrega",
+    "correo no entregado",
+)
+
+
+def detect_bounce_message(
+    from_addr: str,
+    msg: email.message.Message,
+    subject: str,
+    body: str,
+    extra_dsn: str = "",
+    own_email: str = "",
+) -> Tuple[bool, List[str], str]:
+    """
+    全平台系统退信识别器（重点兼容阿里企业邮箱 no-reply@mailsupport.aliyun.com 中文/英文退信、
+    Gmail/Microsoft 365/Exchange/IONOS 等标准 DSN 退信），返回 (是否退信, 被退收件人列表, 简短中文原因)。
+    """
+    f_low = (from_addr or "").strip().lower()
+    s_low = (subject or "").strip().lower()
+    ctype = (msg.get_content_type() or "").lower()
+    report_type = str(msg.get_param("report-type") or "").lower()
+
+    is_bounce = (
+        any(tok in f_low for tok in _BOUNCE_SENDER_TOKENS)
+        or any(tok in s_low for tok in _BOUNCE_SUBJECT_TOKENS)
+        or (ctype == "multipart/report" and report_type == "delivery-status")
+    )
+    if not is_bounce:
+        return False, [], ""
+
+    combined = f"{extra_dsn or ''}\n{body or ''}"
+    own_low = (own_email or "").strip().lower()
+
+    def _is_system_addr(addr: str) -> bool:
+        a = addr.strip().lower()
+        if not a or a == own_low or a == f_low:
+            return True
+        if any(k in a for k in ("mailsupport.aliyun.com", "mailer-daemon@", "mail-daemon@", "postmaster@", "qiye.aliyun.com", "bounce@")):
+            return True
+        return False
+
+    extracted: List[str] = []
+    seen = set()
+
+    def _add_addr(raw: str) -> None:
+        a = (raw or "").strip().strip("<>\"'.,;()[]").lower()
+        if not a or "@" not in a or _is_system_addr(a):
+            return
+        if a not in seen:
+            seen.add(a)
+            extracted.append(a)
+
+    # 1) 优先匹配阿里邮箱中文退信『收信地址』字段与 RFC DSN 的 Final-Recipient / Original-Recipient / Failed-Recipient
+    targeted_patterns = [
+        r"收信地址\s*[:：\t ]+\s*([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15})",
+        r"收件人地址\s*[:：\t ]+\s*([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15})",
+        r"(?:Final|Original|Failed)-Recipient\s*:\s*(?:rfc822\s*;\s*)?<?([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15})>?",
+        r"(?m)^To\s*:\s*.*?([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15})",
+    ]
+    for pat in targeted_patterns:
+        for m in re.finditer(pat, combined, re.IGNORECASE):
+            _add_addr(m.group(1))
+
+    # 2) 兜底扫描正文和 DSN 中出现的全部外部收件人邮箱
+    for m in re.finditer(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15}", combined):
+        _add_addr(m.group(0))
+
+    # 提取简短退信原因便于客户库展示
+    reason_short = "收件方邮箱地址不存在或拒收"
+    m_ali_reason = re.search(r"退信原因\s*[:：\t ]+([^\n\r]{4,80})", body or "")
+    if m_ali_reason:
+        reason_short = m_ali_reason.group(1).strip().rstrip("。.")
+    else:
+        low_blob = combined.lower()
+        if "mailbox full" in low_blob or "quota" in low_blob or "over quota" in low_blob:
+            reason_short = "对方邮箱空间已满无法收信"
+        elif "550" in low_blob and ("unavailable" in low_blob or "not found" in low_blob or "no such user" in low_blob or "does not exist" in low_blob or "unknown" in low_blob):
+            reason_short = "对方邮箱地址不存在或不可用 (550)"
+        elif "spam" in low_blob or "blocked" in low_blob or "rejected" in low_blob or "policy" in low_blob:
+            reason_short = "被对方邮件服务器安全策略拒收"
+
+    return True, extracted, reason_short
+
+
+def _fetch_recent_inbox_sync(account: Dict[str, Any], deep_scan: bool = False) -> List[Dict[str, Any]]:
     email_addr = account["email"].strip().lower()
     pwd = clean_app_password(account["app_password"])
     imap_host = account.get("imap_host") or "imap.gmail.com"
     imap_port = int(account.get("imap_port") or 993)
 
-    since_date = (datetime.now() - timedelta(days=4)).strftime("%d-%b-%Y")
+    since_days = 14 if deep_scan else 5
+    max_fetch = 160 if deep_scan else 45
+    since_date = (datetime.now() - timedelta(days=since_days)).strftime("%d-%b-%Y")
     items: List[Dict[str, Any]] = []
 
     imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=_make_ssl_context(ignore_eof=True))
@@ -565,7 +709,7 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
         typ, data = imap.search(None, f'(SINCE "{since_date}")')
         if typ != "OK" or not data or not data[0]:
             return []
-        ids = data[0].split()[-35:]  # 每次检查最新 35 封收件即可，极速不卡顿
+        ids = data[0].split()[-max_fetch:]
         for num in reversed(ids):
             typ, msg_data = imap.fetch(num, "(RFC822)")
             if typ != "OK" or not msg_data or not msg_data[0]:
@@ -583,13 +727,17 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
             in_reply_to = (msg.get("In-Reply-To") or "").strip()
             subj = _decode_mime_words(msg.get("Subject", ""))
             body = _extract_plain_body(msg)
+            extra_dsn = _extract_bounce_extra_text(msg)
             # 若发件方服务器未附带 Message-ID，必须用不可变邮件指纹替代当前时间，彻底防止每 90 秒重复刷屏！
             if raw_msg_id:
                 stable_msg_id = raw_msg_id
             else:
                 fp_src = f"{email_addr}|{from_addr}|{date_hdr}|{subj}|{body[:300]}".encode("utf-8", errors="ignore")
                 stable_msg_id = "fp-" + hashlib.sha256(fp_src).hexdigest()[:24]
-            is_auto_ack = _detect_auto_ack_message(from_addr, msg, subj, body)
+            is_bounce, bounced_emails, bounce_reason = detect_bounce_message(
+                from_addr, msg, subj, body, extra_dsn=extra_dsn, own_email=email_addr
+            )
+            is_auto_ack = False if is_bounce else _detect_auto_ack_message(from_addr, msg, subj, body)
             items.append(
                 {
                     "from_email": from_addr,
@@ -598,6 +746,9 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "body": body[:4000],
                     "message_id": stable_msg_id,
                     "in_reply_to": in_reply_to,
+                    "is_bounce": is_bounce,
+                    "bounced_emails": bounced_emails,
+                    "bounce_reason": bounce_reason,
                     "is_auto_ack": is_auto_ack,
                 }
             )
@@ -609,8 +760,8 @@ def _fetch_recent_inbox_sync(account: Dict[str, Any]) -> List[Dict[str, Any]]:
     return items
 
 
-async def fetch_recent_inbox_messages(account: Dict[str, Any]) -> List[Dict[str, str]]:
-    items = await asyncio.to_thread(_fetch_recent_inbox_sync, account)
+async def fetch_recent_inbox_messages(account: Dict[str, Any], deep_scan: bool = False) -> List[Dict[str, Any]]:
+    items = await asyncio.to_thread(_fetch_recent_inbox_sync, account, deep_scan)
     with get_conn() as conn:
         conn.execute(
             "UPDATE mail_accounts SET last_imap_check_at = ? WHERE id = ?",

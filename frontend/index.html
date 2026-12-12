@@ -729,6 +729,7 @@
             <button id="anRange-0" class="btn btn-primary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(0)">全部累计</button>
             <button id="anRange-7" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(7)">近 7 天</button>
             <button id="anRange-30" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(30)">近 30 天</button>
+            <button id="btnSyncAnalyticsInbox" class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="syncAnalyticsInbox()" title="重新扫描所有邮箱近 14 天的阿里/全平台系统退信与最新客户回信">🔄 同步退信与回信</button>
             <button class="btn btn-secondary" style="padding:5px 11px; font-size:12px;" onclick="loadAnalytics(currentAnalyticsDays)">刷新数据</button>
           </div>
         </div>
@@ -2561,6 +2562,36 @@
       }
     }
 
+    async function syncAnalyticsInbox() {
+      const btn = document.getElementById('btnSyncAnalyticsInbox');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在补扫 14 天退信...'; }
+      try {
+        const res = await apiJson('/api/inbox/poll_now?deep=1', { method: 'POST' });
+        const b = res.new_bounces || 0;
+        const r = res.new_replies || 0;
+        showToast(`同步完成：新识别 ${b} 封系统退信，${r} 封客户新回信`);
+        await loadAnalytics(currentAnalyticsDays);
+        if (typeof loadDashboard === 'function') loadDashboard();
+      } catch (e) {
+        showToast('同步邮箱退信失败: ' + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 同步退信与回信'; }
+      }
+    }
+
+    function jumpToLeadsOoo() {
+      switchPage('leads');
+      switchLeadGrade('REPLIED');
+      const sf = document.getElementById('replySubFilter');
+      if (sf) sf.value = 'ooo';
+      loadLeadsList();
+    }
+
+    function jumpToLeadsBounced() {
+      switchPage('leads');
+      switchLeadGrade('BOUNCED');
+    }
+
     function renderAnalytics(data) {
       const s = data.summary || {};
       document.getElementById('anQualified').textContent = s.qualified_ab || 0;
@@ -2572,10 +2603,10 @@
       const delEl = document.getElementById('anDeliveryRate');
       delEl.textContent = (s.sent_total > 0 ? s.delivery_rate : 0) + '%';
       delEl.style.color = (s.bounce_rate || 0) >= 8 ? 'var(--danger)' : 'var(--success)';
-      document.getElementById('anDeliverySub').textContent = `有效送达 ${s.delivered || 0} · 退信 ${s.bounced || 0}`;
+      document.getElementById('anDeliverySub').innerHTML = `有效送达 ${s.delivered || 0} · <a href="javascript:void(0)" onclick="jumpToLeadsBounced()" style="color:${(s.bounced || 0) > 0 ? 'var(--danger)' : 'inherit'}; text-decoration:underline; cursor:pointer;" title="点击查看全部系统退信客户与退信原因">退信 ${s.bounced || 0}</a>`;
 
       document.getElementById('anReplyRate').textContent = (s.delivered > 0 ? s.effective_reply_rate : 0) + '%';
-      document.getElementById('anReplySub').textContent = `意向 ${s.effective_replied || 0} · 退订 ${s.unsub_cnt || 0} · 休假 ${s.ooo_cnt || 0}`;
+      document.getElementById('anReplySub').innerHTML = `意向 ${s.effective_replied || 0} · 退订 ${s.unsub_cnt || 0} · <a href="javascript:void(0)" onclick="jumpToLeadsOoo()" style="color:var(--primary); text-decoration:underline; cursor:pointer;" title="对方邮箱设置了休假/外出自动回复(Out of Office)，系统已自动顺延5天再跟进，点击查看明细">休假自动回复 ${s.ooo_cnt || 0}</a>`;
 
       document.getElementById('anFollowCompare').textContent = `${s.reply_from_first || 0} / ${s.reply_from_followup || 0}`;
 

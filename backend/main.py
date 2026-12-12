@@ -460,8 +460,9 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
     with get_conn() as conn:
         leads = rows_to_list(conn.execute("SELECT * FROM leads WHERE product_id = ?", (pid,)).fetchall())
         accounts = rows_to_list(conn.execute("SELECT * FROM mail_accounts ORDER BY id ASC").fetchall())
-        bounce_rows = conn.execute("SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'").fetchall()
+        bounce_rows = conn.execute("SELECT lead_id, account_id FROM messages WHERE intent = 'bounce'").fetchall()
         bounce_msg_ids = {int(r["lead_id"]) for r in bounce_rows}
+        bounce_acc_by_lead = {int(r["lead_id"]): int(r["account_id"] or 0) for r in bounce_rows if int(r["account_id"] or 0) > 0}
         yday_acc_stats = _compute_yesterday_account_stats(conn)
 
         msg_rows = rows_to_list(
@@ -477,7 +478,12 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
         )
 
     def _is_sent_lead(row: Dict[str, Any]) -> bool:
-        return bool((row.get("last_sent_at") or "").strip()) or row.get("status") in ("sent_1", "sent_2", "replied")
+        return (
+            bool((row.get("last_sent_at") or "").strip())
+            or row.get("status") in ("sent_1", "sent_2", "replied")
+            or int(row["id"]) in bounce_msg_ids
+            or ("系统退信" in (row.get("grade_reason") or ""))
+        )
 
     def _is_bounced_lead(row: Dict[str, Any]) -> bool:
         return (int(row["id"]) in bounce_msg_ids) or ("系统退信" in (row.get("grade_reason") or ""))
@@ -534,7 +540,7 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
         }
 
     for r in scoped_sent:
-        aid = int(r.get("assigned_account_id") or 0)
+        aid = int(r.get("assigned_account_id") or 0) or bounce_acc_by_lead.get(int(r["id"]), 0)
         if aid <= 0:
             continue
         if aid not in acc_stats:
@@ -1114,24 +1120,27 @@ async def api_list_leads(
         sql += " AND l.grade = 'B'"
     elif grade == "NEED_REPLY":
         sql += f" AND ({need_sql})"
+    elif grade == "BOUNCED":
+        sql += " AND (l.grade_reason LIKE '%系统退信%' OR l.id IN (SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'))"
     elif grade == "REPLIED":
-        sql += " AND (l.status = 'replied' OR (l.replied_at != '' AND l.status != 'blacklisted'))"
         rf = (reply_filter or "").strip()
-        if rf == "need_reply":
-            sql += f" AND ({need_sql})"
-        elif rf == "handled":
-            sql += f" AND NOT ({need_sql})"
-        elif rf == "ungraded":
-            sql += " AND COALESCE(l.manual_tier, '') = ''"
-        elif rf in ("S", "A", "B", "C"):
-            sql += " AND l.manual_tier = ?"
-            params.append(rf)
-        elif rf == "interested":
-            sql += " AND (l.reply_intent LIKE '%意向%' OR l.reply_intent LIKE '%询%' OR l.reply_intent LIKE '%目录%' OR lower(l.reply_intent) LIKE '%interested%')"
-        elif rf == "referral":
-            sql += " AND (l.reply_intent LIKE '%转%' OR l.reply_intent LIKE '%引荐%' OR lower(l.reply_intent) LIKE '%referral%')"
-        elif rf == "ooo":
+        if rf == "ooo":
             sql += " AND (l.reply_intent LIKE '%休假%' OR lower(l.reply_intent) = 'ooo')"
+        else:
+            sql += " AND (l.status = 'replied' OR (l.replied_at != '' AND l.status != 'blacklisted') OR l.reply_intent LIKE '%休假%' OR lower(l.reply_intent) = 'ooo')"
+            if rf == "need_reply":
+                sql += f" AND ({need_sql})"
+            elif rf == "handled":
+                sql += f" AND NOT ({need_sql})"
+            elif rf == "ungraded":
+                sql += " AND COALESCE(l.manual_tier, '') = ''"
+            elif rf in ("S", "A", "B", "C"):
+                sql += " AND l.manual_tier = ?"
+                params.append(rf)
+            elif rf == "interested":
+                sql += " AND (l.reply_intent LIKE '%意向%' OR l.reply_intent LIKE '%询%' OR l.reply_intent LIKE '%目录%' OR lower(l.reply_intent) LIKE '%interested%')"
+            elif rf == "referral":
+                sql += " AND (l.reply_intent LIKE '%转%' OR l.reply_intent LIKE '%引荐%' OR lower(l.reply_intent) LIKE '%referral%')"
     elif grade == "C":
         sql += " AND (l.grade = 'C' OR l.status IN ('filtered', 'blacklisted'))"
     elif grade == "PENDING":
@@ -1507,9 +1516,10 @@ async def api_get_thread(lead_id: int):
 
 
 @app.post("/api/inbox/poll_now")
-async def api_poll_inbox_now():
-    count = await worker.poll_all_inboxes_once()
-    return {"ok": True, "new_replies": count}
+async def api_poll_inbox_now(deep: int = Query(1)):
+    count = await worker.poll_all_inboxes_once(deep_scan=bool(deep))
+    bounces = int(getattr(worker, "last_poll_bounces", 0) or 0)
+    return {"ok": True, "new_replies": count, "new_bounces": bounces}
 
 
 @app.post("/api/inbox/{lead_id}/translate")

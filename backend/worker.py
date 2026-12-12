@@ -89,6 +89,8 @@ class AutopilotWorker:
         self._stop_event = asyncio.Event()
         self._caffeinate_proc: Optional[subprocess.Popen] = None
         self._last_imap_poll: float = 0.0
+        self._did_initial_deep_scan: bool = False
+        self.last_poll_bounces: int = 0
         self.current_stage: str = "待命"
 
     def sync_sleep_prevention(self) -> None:
@@ -196,11 +198,13 @@ class AutopilotWorker:
                     await asyncio.sleep(3.0)
                     continue
 
-                # 1) 每隔 90 秒优先巡检一次收件箱回信（回信即熔断，优先级最高！）
+                # 1) 每隔 90 秒优先巡检一次收件箱回信与系统退信（启动首轮自动做一次 14 天全量补扫，补齐阿里邮箱等历史退信！）
                 now_ts = asyncio.get_event_loop().time()
                 if now_ts - self._last_imap_poll >= 90.0:
                     self._last_imap_poll = now_ts
-                    await self.poll_all_inboxes_once()
+                    do_deep = not self._did_initial_deep_scan
+                    self._did_initial_deep_scan = True
+                    await self.poll_all_inboxes_once(deep_scan=do_deep)
 
                 # 2) 处理待拆解或待搜索的 Google 拓客任务（每次跑 1 条搜索词，温和不卡顿）
                 did_search = await self._step_search_tasks()
@@ -1149,19 +1153,21 @@ class AutopilotWorker:
             add_log("发信异常", f"账号 {acc['email']} 发送失败，已自动避让 {cool_s // 60} 分钟交由其他正常邮箱接力: {exc}", "warn")
             return False
 
-    async def poll_all_inboxes_once(self) -> int:
-        """轮询所有启用邮箱的收件箱，一旦匹配到客户回信立即熔断后续跟进并推送通知"""
+    async def poll_all_inboxes_once(self, deep_scan: bool = False) -> int:
+        """轮询所有启用邮箱的收件箱，识别阿里邮箱/全平台系统退信及客户回信，一旦匹配回信立即熔断后续跟进并推送通知"""
         with get_conn() as conn:
             accounts = rows_to_list(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1").fetchall())
         if not accounts:
+            self.last_poll_bounces = 0
             return 0
 
         new_replies = 0
+        new_bounces = 0
         product = get_active_product()
 
         for acc in accounts:
             try:
-                inbox_items = await fetch_recent_inbox_messages(acc)
+                inbox_items = await fetch_recent_inbox_messages(acc, deep_scan=deep_scan)
             except Exception:
                 continue
 
@@ -1188,27 +1194,60 @@ class AutopilotWorker:
                             already_seen = True
 
                     if not already_seen:
-                        # 自动识别系统退信通知 (Mailer-Daemon / Postmaster) 并剔除无效死信客户！
-                        if any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@")) or "delivery status notification" in subj_txt.lower():
+                        # 自动识别全平台系统退信通知（含阿里邮箱 no-reply@mailsupport.aliyun.com 中文退信、Mailer-Daemon、Postmaster 等）并剔除无效死信客户！
+                        flag_bounce = bool(item.get("is_bounce")) or (
+                            any(b_tok in from_em for b_tok in ("mailer-daemon@", "postmaster@", "mailsupport.aliyun.com"))
+                            or any(st in subj_txt.lower() for st in ("delivery status notification", "系统退信", "退信通知", "undelivered mail", "mail delivery failed"))
+                        )
+                        if flag_bounce:
                             is_bounce_mail = True
-                            import re as _re
-                            bounced_addrs = set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}", body_txt))
+                            bounce_reason = (item.get("bounce_reason") or "收件方邮箱地址不存在或不可用").strip()
+                            bounced_addrs = list(item.get("bounced_emails") or [])
+                            if not bounced_addrs:
+                                import re as _re
+                                bounced_addrs = list(set(_re.findall(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15}", body_txt)))
+                            seen_lead_ids = set()
                             for b_addr in bounced_addrs:
-                                b_low = b_addr.lower()
-                                if b_low == acc["email"].lower():
+                                b_low = (b_addr or "").strip().lower()
+                                if not b_low or b_low == acc["email"].lower() or "mailsupport.aliyun.com" in b_low:
                                     continue
-                                b_lead = conn.execute("SELECT id, company_name FROM leads WHERE lower(email) = ? LIMIT 1", (b_low,)).fetchone()
-                                if b_lead:
-                                    conn.execute(
-                                        "UPDATE leads SET status = 'filtered', grade = 'C', next_action_at = '', grade_reason = '发信后收到系统退信(邮箱地址不存在)，已自动剔除停发' WHERE id = ?",
+                                b_lead = conn.execute("SELECT id, company_name FROM leads WHERE lower(email) = ? ORDER BY id DESC LIMIT 1", (b_low,)).fetchone()
+                                if not b_lead:
+                                    m_ref = conn.execute(
+                                        "SELECT lead_id FROM messages WHERE direction = 'outbound' AND lower(recipient) LIKE ? ORDER BY id DESC LIMIT 1",
+                                        (f"%{b_low}%",),
+                                    ).fetchone()
+                                    if m_ref:
+                                        b_lead = conn.execute("SELECT id, company_name FROM leads WHERE id = ? LIMIT 1", (m_ref["lead_id"],)).fetchone()
+                                if b_lead and int(b_lead["id"]) not in seen_lead_ids:
+                                    seen_lead_ids.add(int(b_lead["id"]))
+                                    already_bounced = conn.execute(
+                                        "SELECT id FROM messages WHERE lead_id = ? AND intent = 'bounce' LIMIT 1",
                                         (b_lead["id"],),
+                                    ).fetchone()
+                                    conn.execute(
+                                        """
+                                        UPDATE leads SET
+                                            status = 'filtered',
+                                            grade = 'C',
+                                            next_action_at = '',
+                                            assigned_account_id = CASE WHEN COALESCE(assigned_account_id, 0) = 0 THEN ? ELSE assigned_account_id END,
+                                            grade_reason = ?
+                                        WHERE id = ?
+                                        """,
+                                        (acc["id"], f"发信后收到系统退信（{bounce_reason}），已自动剔除停发", b_lead["id"]),
                                     )
-                                    if msg_id_hdr:
+                                    if not already_bounced:
                                         conn.execute(
-                                            "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, 'bounce', 'bounce', ?, ?)",
-                                            (b_lead["id"], acc["id"], from_em, acc["email"], subj_txt, msg_id_hdr, now_str()),
+                                            "INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, intent, message_id_header, created_at) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, 'bounce', ?, ?)",
+                                            (
+                                                b_lead["id"], acc["id"], from_em, acc["email"], subj_txt,
+                                                body_txt[:1500] or "bounce", f"系统退信：{bounce_reason}",
+                                                msg_id_hdr or f"bounce-{b_lead['id']}-{b_low}", now_str(),
+                                            ),
                                         )
-                                    pending_logs.append(("退信拦截", f"检测到邮箱 {b_low} ({b_lead['company_name']}) 系统退信，已自动标记失效并永久停发", "warn"))
+                                        new_bounces += 1
+                                        pending_logs.append(("退信拦截", f"[{acc['email']}] 检测到 {b_low} ({b_lead['company_name']}) 系统退信（{bounce_reason}），已自动标记失效并永久停发", "warn"))
 
                         if not is_bounce_mail:
                             # 双重匹配：精确邮箱匹配 或 同公司根域名匹配（完美捕获销售同事转发给采购后由新邮箱回信的场景！）
@@ -1359,6 +1398,7 @@ class AutopilotWorker:
                         via_account=acc["email"],
                     )
 
+        self.last_poll_bounces = new_bounces
         return new_replies
 
 

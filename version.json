@@ -1,17 +1,16 @@
 {
-  "version": "1.6.4",
+  "version": "1.6.5",
   "platform": "windows-x64",
-  "build_date": "2026-12-12",
+  "build_date": "2026-12-14",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "新增「每日自动跟进占比上限（默认30%，可自由调0~100%）」与「自动跟进客户筛选（A级与高分优先）」，死保70%额度专供新客拓展绝不挤占（手头无待发新客时自动消化多余跟进）",
-    "多邮箱矩阵自适应错峰提速：在线邮箱≥15个或日总量>180封时，全域错峰自动优化为2~4分钟随机，单号自身仍严守15~30分钟冷却，轻松吃满200+封/天",
-    "【系统设置】每个邮箱卡片新增独立「改上限」按钮，方便新号预热设5~8封、老号设12~15封精细养号"
+    "全球所有国家写信升级为「按客户官网与联系人实际语言智能适配」：搜客继续坚持目标国母语以防同行广告，背调写信时若客户官网为纯英文或采购联系人为外籍人士，自动改用简洁地道英语，本土官网则用当地母语，告别按国家一刀切",
+    "入库如实保存实际使用的沟通语种（英语或当地母语），确保后续跟进信与客户回信翻译 100% 语种一致"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "a643dba4e30a6a8dc12f60c85ece11f96b1c38118c69cf91a63f462f849b6738",
+    "backend/ai_engine.py": "1be6a2b8681a71749d20ea794d517ac102e51c7506e087a5a0638285a3a73d55",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
@@ -21,7 +20,7 @@
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "ed2c2020429b99239b0151840858e387f323a99fc7f6dab08c7f418b035680b3",
+    "backend/worker.py": "a7cc89a906d7a08de72e167438876ab46e2603f9a58f59b80b5d1cf52f3df3a3",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "076a4606a20df85082292b5875ed5103dc4a3a544b31cfb88c84c57535c18a9e"

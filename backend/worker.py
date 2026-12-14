@@ -851,13 +851,13 @@ class AutopilotWorker:
             raw_score = min(raw_score, 20)
             reason_txt = f"【跨国自动拦截】识别企业位于 {ai_country}，非指令目标国（{expected_country}）本土买家 · {reason_txt}"
 
-        # 硬核母语一致性拦截：若非英语国家目标客户（如沙特）却产出非目标语言（例如纯英文），禁止进入发信队列！
-        if grade in ("A", "B") and expected_lang and not verify_outreach_language_match(
-            expected_lang, ai_res.get("body_foreign") or "", ai_res.get("language") or ""
+        # 语言质量安全拦截：允许按客户官网实际语言使用「当地母语」或「英语」，但严禁误发中文正文或声明语种与正文严重不符
+        if grade in ("A", "B") and not verify_outreach_language_match(
+            expected_lang, ai_res.get("body_foreign") or "", ai_res.get("language") or "", allow_english=True
         ):
             grade = "C"
             raw_score = min(raw_score, 30)
-            reason_txt = f"【语言核验拦截】要求发送{expected_lang}，但生成正文未符合目标母语，已拦停防错发 · {reason_txt}"
+            reason_txt = f"【语言核验拦截】生成正文语言异常（疑似中文或语种不匹配），已拦停防错发 · {reason_txt}"
 
         # 硬核定级锁：没有一手精准采购/进口/老板直属邮箱 (email_role != 'buyer')，最高严格封顶 B 级！
         if grade == "A" and lead.get("email_role") != "buyer":
@@ -876,7 +876,8 @@ class AutopilotWorker:
 
         batch_id = int(lead.get("batch_id") or 0)
         country_cn = ai_country or expected_country or ""
-        lang_name = (expected_lang if (grade in ("A", "B") and expected_lang) else (ai_res.get("language") or lead.get("language") or ""))
+        # 如实记录 AI 根据该客户官网/联系人实际选用的写信语言（如 英语 或 阿拉伯语/波兰语），确保后续回信与翻译 100% 对应！
+        lang_name = (ai_res.get("language") or "").strip() or expected_lang or (lead.get("language") or "")
         angle = ai_res.get("outreach_angle") or ("referral_ask" if lead.get("email_role") != "buyer" else "direct_pitch")
         save_subj = "" if grade == "C" else (ai_res.get("subject") or "")
         save_body = "" if grade == "C" else (ai_res.get("body_foreign") or "")
@@ -1086,10 +1087,10 @@ class AutopilotWorker:
                 guard_reason = "检测到中国本土企业/域名，发信前硬拦截"
             elif ql_country and is_conflicting_country_cctld(ql_dom or ql_email.split("@")[-1], ql_country):
                 guard_reason = f"域名后缀与目标国家（{ql_country}）冲突，发信前硬拦截"
-            elif ql_country == "沙特阿拉伯" and not verify_outreach_language_match(
-                "阿拉伯语 (العربية)", ql.get("body_foreign") or "", ql.get("language") or ""
+            elif not verify_outreach_language_match(
+                ql.get("language") or "", ql.get("body_foreign") or "", ql.get("language") or "", allow_english=True
             ):
-                guard_reason = "沙特阿拉伯目标客户开发信非阿拉伯语（疑似旧版混入英文稿），已拦停防误发"
+                guard_reason = "开发信正文语言异常（疑似中文或与标定语种不符），已拦停防误发"
             if guard_reason:
                 with get_conn() as conn:
                     conn.execute(

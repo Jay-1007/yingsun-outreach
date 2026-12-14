@@ -140,37 +140,106 @@ def is_country_matching_target(ai_country: str, expected_country: str) -> bool:
     return False
 
 
-def verify_outreach_language_match(expected_lang: str, body_text: str, reported_lang: str = "") -> bool:
-    """校验生成的开发信正文是否真正符合目标国家的母语要求，严防沙特等非英语任务偷懒输出纯英文"""
+def _looks_like_english_business_text(text: str) -> bool:
+    """判断邮件正文是否为自然规范的英语商务文本（且不含大量中文字符）"""
+    txt = (text or "").strip()
+    if not txt:
+        return False
+    if len(re.findall(r"[\u4e00-\u9fff]", txt)) >= 6:
+        return False
+    en_hits = len(
+        re.findall(
+            r"\b(?:hello|hi|dear|from|china|factory|plastic|storage|boxes|containers|bins|catalog|purchasing|buyer|team|please|thanks|regards|supply|wholesale|direct)\b",
+            txt,
+            re.IGNORECASE,
+        )
+    )
+    ascii_letters = len(re.findall(r"[A-Za-z]", txt))
+    return en_hits >= 3 and ascii_letters >= 40
+
+
+def verify_outreach_language_match(
+    expected_lang: str,
+    body_text: str,
+    reported_lang: str = "",
+    allow_english: bool = True,
+) -> bool:
+    """
+    校验生成的开发信正文语言是否合法合理：
+    1. 严禁出现中文正文或挂羊头卖狗肉（声称写了阿语/俄语/日韩语却不含对应文字）；
+    2. 当 allow_english=True（全球背调自适应模式）：允许在「目标国当地母语」与「国际商务英语」之间按客户官网实际语言智能切换！
+    """
     exp = (expected_lang or "").strip()
     body = (body_text or "").strip()
-    if not exp or not body:
+    if not body:
         return True
-    if "英语" in exp or "english" in exp.lower():
+    # 无论何国客户，发给海外买家的外语正文严禁误写成大段中文
+    if len(re.findall(r"[\u4e00-\u9fff]", body)) >= 12:
+        return False
+
+    rep_low = (reported_lang or "").strip().lower()
+    is_rep_english = any(k in rep_low for k in ("英语", "english"))
+    if allow_english and is_rep_english and _looks_like_english_business_text(body):
         return True
 
-    if "阿拉伯语" in exp or "العربية" in exp:
+    check_lang = (reported_lang or "").strip() or exp
+    if not check_lang:
+        return True
+    if "英语" in check_lang or "english" in check_lang.lower():
+        return _looks_like_english_business_text(body)
+
+    if "阿拉伯语" in check_lang or "العربية" in check_lang:
         return len(re.findall(r"[\u0600-\u06FF]", body)) >= 8
-    if "俄语" in exp:
+    if "俄语" in check_lang:
         return len(re.findall(r"[\u0400-\u04FF]", body)) >= 8
-    if "日语" in exp:
+    if "日语" in check_lang:
         return len(re.findall(r"[\u3040-\u30FF]", body)) >= 5
-    if "韩语" in exp:
+    if "韩语" in check_lang:
         return len(re.findall(r"[\uAC00-\uD7AF]", body)) >= 5
-    if "泰语" in exp:
+    if "泰语" in check_lang:
         return len(re.findall(r"[\u0E00-\u0E7F]", body)) >= 8
 
-    # 拉丁语系非英语母语（葡/西/德/法/波/意/荷/土）：防止 AI 汇报成英语或输出明显纯英文口语
-    rep_low = (reported_lang or "").lower()
-    if rep_low in ("英语", "english", "美式英语", "英式英语"):
-        return False
-    if re.search(r"(?m)^(?:Hi|Hello|Dear)\s+\w+,", body) and re.search(
-        r"\b(?:I'm\s+\w+\s+from|direct factory in China|purchasing team|could you share|our factory catalog)\b",
-        body,
-        re.IGNORECASE,
-    ):
-        return False
+    if not allow_english:
+        if rep_low in ("英语", "english", "美式英语", "英式英语"):
+            return False
+        if re.search(r"(?m)^(?:Hi|Hello|Dear)\s+\w+,", body) and re.search(
+            r"\b(?:I'm\s+\w+\s+from|direct factory in China|purchasing team|could you share|our factory catalog)\b",
+            body,
+            re.IGNORECASE,
+        ):
+            return False
     return True
+
+
+def detect_site_language_hint(site_summary: str, raw_snippet: str, expected_lang: str) -> str:
+    """基于抓取的官网正文与摘要，本地 0 成本预判该客户官网当前实际主语言，辅助 AI 精准选语种"""
+    sample = f"{site_summary or ''}\n{raw_snippet or ''}"[:2500]
+    if not sample.strip():
+        return f"官网摘要较少，请结合公司名、邮箱人名与所在国习惯在【{expected_lang or '当地母语'}】与【英语】中择优选择。"
+
+    ar_cnt = len(re.findall(r"[\u0600-\u06FF]", sample))
+    ru_cnt = len(re.findall(r"[\u0400-\u04FF]", sample))
+    jp_cnt = len(re.findall(r"[\u3040-\u30FF]", sample))
+    kr_cnt = len(re.findall(r"[\uAC00-\uD7AF]", sample))
+    th_cnt = len(re.findall(r"[\u0E00-\u0E7F]", sample))
+    en_words = len(re.findall(r"\b(?:about|contact|products|wholesale|home|storage|plastic|company|services|quality|trading|solutions|kitchen|container|catalog)\b", sample, re.IGNORECASE))
+    non_ascii_latin = len(re.findall(r"[ãõçáéíóúâêôàüößäñłśźżćńęąğışç]", sample, re.IGNORECASE))
+
+    if ar_cnt >= 20:
+        return "官网抓取内容以阿拉伯语为主（如若采购联系人明显是外籍英文名可改用英语，否则优先使用地道阿拉伯语）。"
+    if ru_cnt >= 20:
+        return "官网抓取内容以俄语为主，优先使用俄语。"
+    if jp_cnt >= 15:
+        return "官网抓取内容以日语为主，优先使用日语。"
+    if kr_cnt >= 15:
+        return "官网抓取内容以韩语为主，优先使用韩语。"
+    if th_cnt >= 20:
+        return "官网抓取内容以泰语为主，优先使用泰语。"
+    if non_ascii_latin >= 12 and en_words < 10:
+        return f"官网抓取内容明显为当地母语（{expected_lang or '本土语种'}），优先使用地道【{expected_lang or '当地母语'}】撰写。"
+    if en_words >= 8 and ar_cnt < 8 and non_ascii_latin < 6:
+        return f"官网抓取内容主要为纯英文国际商务站（即使位于非英语国家，大概率由外籍经理或国际采购部用英语办公），建议优先使用地道简洁的【英语】撰写！"
+    return f"请根据官网正文与联系人姓氏判断：官网和联系人偏本土传统批发商则用【{expected_lang or '当地母语'}】，若官网为英文或联系人明显为外籍/国际采购部则用【英语】。"
 
 
 def _extract_json(raw_text: str) -> Dict[str, Any]:
@@ -646,17 +715,21 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
     target_country = (lead.get("country") or "").strip()
     prof_target = get_country_profile(target_country)
     expected_lang = (lead.get("language") or prof_target.get("lang") or "").strip()
+    site_lang_hint = detect_site_language_hint(lead.get("site_summary") or "", lead.get("raw_snippet") or "", expected_lang)
     country_strict_clause = (
         f"\n- 【🚨 跨国跑偏一票否决（铁律）】：本次任务严格限定仅开发【{target_country}】本土企业！"
         f"请仔细核对网站地址、电话区号、域名后缀与公司简介：如果该企业实际总部位于其他国家（例如中国、印度、土耳其、阿联酋、美国、英国等非【{target_country}】本土企业），哪怕它自称“产品出口或业务覆盖{target_country}/中东”，也必须无条件评为 \"C\" 级淘汰（并在 country 字段如实填其真实所在国如 中国/印度/阿联酋/美国）！"
         if target_country
         else ""
     )
+    local_lang_label = expected_lang or "该国当地官方母语"
     lang_strict_clause = (
-        f"【🚨 严格强制语言锁】：只要客户确属【{target_country}】本土买家且评为 A/B 级，邮件标题（subject）、第1封正文（body_foreign）及第2封跟进信（followup_body_foreign）必须 100% 使用【{expected_lang}】撰写！"
-        f"即使这家【{target_country}】本土买家的官网页面是英文（例如很多沙特/中东本土公司用英文官网），也严禁偷懒改写成英语，必须用纯正地道的【{expected_lang}】撰写开发信！"
-        if (target_country and expected_lang and "英语" not in expected_lang and "english" not in expected_lang.lower())
-        else "必须根据该客户所在国家使用地道口语化的当地商务母语（如沙特阿拉伯必须用阿拉伯语 العربية，巴西必须用自然亲切的巴西葡萄牙语 Português do Brasil，墨西哥/智利/西班牙用西班牙语，德国用德语，波兰用波兰语，美英用英语等）。"
+        f"【🌍 全球客户实际语言智能适配（不要按国家一刀切！）】：\n"
+        f"   - 系统初判参考：{site_lang_hint}\n"
+        f"   - 决策准则：请仔细观察上方【官网抓取正文摘要】与【目标联系邮箱/负责人姓名】——\n"
+        f"     ① 若该公司官网主要以**英文**展示，或目标联系人/国际采购部明显为外籍人士（例如中东沙特/阿联酋/卡塔尔的印度、巴基斯坦、菲律宾、欧美籍采购经理，或欧洲/东南亚/拉美用英文办公的跨国大型进口商），请直接用简洁地道的 **英语** 撰写标题、第1封与第2封跟进信，并在 JSON 的 `language` 字段如实填 `\"英语\"`！\n"
+        f"     ② 若该公司官网主要以**当地母语（{local_lang_label}）**展示或属本土传统批发商/家族企业，请用纯正自然口语化的 **【{local_lang_label}】** 撰写，并在 `language` 字段如实填 `\"{local_lang_label}\"`！\n"
+        f"     ③ 严禁写错成无关第三国语言或中文；且 `subject`、`body_foreign`、`followup_body_foreign` 三者必须保持同一种语言，并与 `language` 字段 100% 一致！"
     )
 
     prompt = f"""你是一位拥有 15 年经验的实战派外贸 B2B 客户背调与多语种写信专家（极其反感生硬 AI 群发味，写的每一封信都像真人业务员随手写的工作邮件）。
@@ -671,7 +744,7 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 - 公司名称：{lead.get('company_name')}
 - 网站域名：{lead.get('domain')}
 - 目标国家要求：{target_country or '请根据网站内容和域名后缀识别'}
-- 要求发信语言：{expected_lang or '目标国家当地母语'}
+- 所在国参考母语：{expected_lang or '当地母语'}（请结合下方官网实际语言与联系人背景，在当地母语与英语之间智能选最对口的一种）
 - 线索来源：{lead.get('source')} | 摘要：{lead.get('raw_snippet')}
 - 官网负责人姓名：{contact_person or '未知'}
 - 目标联系邮箱：{email} （初步角色：{email_role}）
@@ -701,7 +774,7 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 请严格返回以下 JSON：
 {{
   "country": "如实识别出的该企业实际所在国家中文名（如 沙特阿拉伯 / 巴西 / 德国 / 中国 / 印度 / 阿联酋 / 美国）",
-  "language": "使用的当地母语名称（C级留空；A/B级必须填写实际使用的目标语言如 阿拉伯语 (العربية) / 葡萄牙语）",
+  "language": "本次实际撰写的语言名称（C级留空；A/B级按实际写信语种如实填，例如 英语 / 阿拉伯语 (العربية) / 葡萄牙语 / 波兰语）",
   "grade": "A 或 B 或 C",
   "score": 88,
   "grade_reason": "用一两句通俗中文说明这家公司位于哪国、主营什么、为什么评为该等级",
@@ -718,17 +791,18 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
     target_thinking = "medium" if email_role == "buyer" else "low"
     res = await call_gemini_json(prompt, temperature=0.4, thinking_level=target_thinking)
 
-    # 代码层终极语言保险：若确属目标国 A/B 级买家，但 AI 偷懒未按目标母语撰写（例如沙特客户却写了纯英文），立即自动改写成纯正母语！
+    # 代码层语言一致性保险：允许按客户官网实际语言使用「当地母语」或「英语」，但若出现大段中文或与声明语种严重不符时自动纠偏！
     res_grade = str(res.get("grade") or "C").upper().strip()
     ai_country = (res.get("country") or "").strip()
+    chosen_lang = (res.get("language") or "").strip() or expected_lang or "英语"
     if (
         res_grade in ("A", "B")
-        and expected_lang
         and is_country_matching_target(ai_country, target_country)
         and (res.get("body_foreign") or "").strip()
-        and not verify_outreach_language_match(expected_lang, res.get("body_foreign", ""), res.get("language", ""))
+        and not verify_outreach_language_match(expected_lang, res.get("body_foreign", ""), chosen_lang, allow_english=True)
     ):
-        fix_prompt = f"""请将下面这封写给【{target_country}】客户的开发信标题、第1封正文和第2封跟进信，完整改写为纯正地道口语化的【{expected_lang}】（严禁保留英语正文！必须原样保留落款里的 {{SENDER_NAME}} 和 {{SENDER_TITLE}} 占位符与英文落款模板）。
+        fix_target_lang = expected_lang if (expected_lang and chosen_lang != "英语") else "英语"
+        fix_prompt = f"""请将下面这封写给【{target_country or ai_country}】客户的开发信标题、第1封正文和第2封跟进信，完整改写为纯正地道口语化的【{fix_target_lang}】（严禁出现中文正文！必须原样保留落款里的 {{SENDER_NAME}} 和 {{SENDER_TITLE}} 占位符与英文落款模板）。
 
 原标题：{res.get('subject', '')}
 原第1封正文：
@@ -738,18 +812,18 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 
 严格输出 JSON：
 {{
-  "subject": "纯正【{expected_lang}】邮件标题",
-  "body_foreign": "纯正【{expected_lang}】第1封正文（末尾保留原落款模板与 {{SENDER_NAME}} 占位符）",
-  "followup_body_foreign": "纯正【{expected_lang}】第2封跟进正文（末尾保留 {{SENDER_NAME}} 占位符）"
+  "subject": "纯正【{fix_target_lang}】邮件标题",
+  "body_foreign": "纯正【{fix_target_lang}】第1封正文（末尾保留原落款模板与 {{SENDER_NAME}} 占位符）",
+  "followup_body_foreign": "纯正【{fix_target_lang}】第2封跟进正文（末尾保留 {{SENDER_NAME}} 占位符）"
 }}"""
         try:
             fixed = await call_gemini_json(fix_prompt, temperature=0.25, thinking_level="low", skip_rate_limit=True)
-            if fixed.get("body_foreign") and verify_outreach_language_match(expected_lang, fixed["body_foreign"], expected_lang):
+            if fixed.get("body_foreign") and verify_outreach_language_match(fix_target_lang, fixed["body_foreign"], fix_target_lang, allow_english=True):
                 res["subject"] = fixed.get("subject") or res.get("subject", "")
                 res["body_foreign"] = fixed["body_foreign"]
                 if fixed.get("followup_body_foreign"):
                     res["followup_body_foreign"] = fixed["followup_body_foreign"]
-                res["language"] = expected_lang
+                res["language"] = fix_target_lang
         except Exception:
             pass
     # 代码层终极标题去推销指纹保险：无论主模型或语言纠偏返回何种标题，均剥离生硬的「中国工厂 —」前缀与「（请求转发）」括号后缀

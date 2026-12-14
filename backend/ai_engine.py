@@ -222,22 +222,30 @@ def detect_site_language_hint(site_summary: str, raw_snippet: str, expected_lang
     jp_cnt = len(re.findall(r"[\u3040-\u30FF]", sample))
     kr_cnt = len(re.findall(r"[\uAC00-\uD7AF]", sample))
     th_cnt = len(re.findall(r"[\u0E00-\u0E7F]", sample))
-    en_words = len(re.findall(r"\b(?:about|contact|products|wholesale|home|storage|plastic|company|services|quality|trading|solutions|kitchen|container|catalog)\b", sample, re.IGNORECASE))
-    non_ascii_latin = len(re.findall(r"[ãõçáéíóúâêôàüößäñłśźżćńęąğışç]", sample, re.IGNORECASE))
+    en_words = len(
+        re.findall(
+            r"\b(?:about|contact|products?|wholesale|home|storage|plastic|company|services?|quality|trading|solutions?|kitchen|containers?|boxes|bins|catalog|supplier|distributor|importer|the|and|for|with|our|your)\b",
+            sample,
+            re.IGNORECASE,
+        )
+    )
+    non_ascii_latin = len(
+        re.findall(r"[ãõçáéíóúâêôàüößäñłśźżćńęąğışÃÕÇÁÉÍÓÚÂÊÔÀÜÖÄÑŁŚŹŻĆŃĘĄĞİŞ]", sample)
+    )
 
-    if ar_cnt >= 20:
+    if ar_cnt >= 16:
         return "官网抓取内容以阿拉伯语为主（如若采购联系人明显是外籍英文名可改用英语，否则优先使用地道阿拉伯语）。"
-    if ru_cnt >= 20:
+    if ru_cnt >= 16:
         return "官网抓取内容以俄语为主，优先使用俄语。"
-    if jp_cnt >= 15:
+    if jp_cnt >= 12:
         return "官网抓取内容以日语为主，优先使用日语。"
-    if kr_cnt >= 15:
+    if kr_cnt >= 12:
         return "官网抓取内容以韩语为主，优先使用韩语。"
-    if th_cnt >= 20:
+    if th_cnt >= 16:
         return "官网抓取内容以泰语为主，优先使用泰语。"
-    if non_ascii_latin >= 12 and en_words < 10:
+    if non_ascii_latin >= 3 and en_words <= 3:
         return f"官网抓取内容明显为当地母语（{expected_lang or '本土语种'}），优先使用地道【{expected_lang or '当地母语'}】撰写。"
-    if en_words >= 8 and ar_cnt < 8 and non_ascii_latin < 6:
+    if en_words >= 6 and ar_cnt < 6 and non_ascii_latin <= 3:
         return f"官网抓取内容主要为纯英文国际商务站（即使位于非英语国家，大概率由外籍经理或国际采购部用英语办公），建议优先使用地道简洁的【英语】撰写！"
     return f"请根据官网正文与联系人姓氏判断：官网和联系人偏本土传统批发商则用【{expected_lang or '当地母语'}】，若官网为英文或联系人明显为外籍/国际采购部则用【英语】。"
 

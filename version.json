@@ -1,28 +1,29 @@
 {
-  "version": "1.6.5",
+  "version": "1.6.6",
   "platform": "windows-x64",
-  "build_date": "2026-12-14",
+  "build_date": "2026-12-18",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "全球所有国家写信升级为「按客户官网与联系人实际语言智能适配」：搜客继续坚持目标国母语以防同行广告，背调写信时若客户官网为纯英文或采购联系人为外籍人士，自动改用简洁地道英语，本土官网则用当地母语，告别按国家一刀切",
-    "入库如实保存实际使用的沟通语种（英语或当地母语），确保后续跟进信与客户回信翻译 100% 语种一致"
+    "客户转介绍新采购邮箱话术全面升级：AI 自动识别对方转介的采购邮箱与采购负责人姓名，直接生成【面向新采购决策人】的全新开发信标题与直推目录话术（自然借势原同事引荐背书，不再对着旧业务/客服说话）",
+    "【客户回信】收件人框旁新增「🎯 按此采购邮箱生成话术」按钮，支持历史转介绍记录自动升级重写，或手动修改采购邮箱后 2 秒一键重生新标题+双语采购话术",
+    "智能发信头保护：发送给转介绍新采购邮箱时自动作为全新直达首封邮件发出，不再误加旧 Re: 前缀或关联旧客服邮件线程"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "6aaf827f9f6f4df0b1db13b02cba9bea5b28ee18763651182a67138bc19fcebd",
+    "backend/ai_engine.py": "73c6cd30a00a0ae66b4b03fefc307149e6ac3d908b267adcdc9aa00635789e3d",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "e30fc17f8ec08afd00dc4a29d90605dcf79c857fb168b47d84904cd566720a62",
+    "backend/database.py": "2bc9332967632110f50620d44eff2e833243284bf2ee431e5e82b6ef5100e9ca",
     "backend/mailer.py": "9d3adf5c0565712cf0c773893a498e5c24929bd4eea6f5d9c0abfbef1baac04a",
-    "backend/main.py": "f2b78c541d683a7a3e3892ff2a5cd1b95b7eda1b027d7bc870cd9694bd89f36b",
+    "backend/main.py": "07608c1c0548704732e74138b0eb4adfccba062f79ab50e0d1b0a61d1f4265a3",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "a7cc89a906d7a08de72e167438876ab46e2603f9a58f59b80b5d1cf52f3df3a3",
+    "backend/worker.py": "07aa453c50c0b15fb63bb4545ae41ea26164679c3a534e6ec19dba8247348d94",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "076a4606a20df85082292b5875ed5103dc4a3a544b31cfb88c84c57535c18a9e"
+    "frontend/index.html": "73e8d480dd60df9c9ba0c8adb5b9db4bc1f37a60b022d189a69e71a26fc5a279"
   }
 }

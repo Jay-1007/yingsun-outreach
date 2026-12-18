@@ -192,10 +192,12 @@ def init_db() -> None:
                 subject TEXT DEFAULT '',
                 body_original TEXT DEFAULT '',
                 body_cn TEXT DEFAULT '',
+                ai_draft_subject TEXT DEFAULT '',
                 ai_draft_reply TEXT DEFAULT '',
                 ai_draft_reply_cn TEXT DEFAULT '',
                 intent TEXT DEFAULT '',
                 extracted_referral_email TEXT DEFAULT '',
+                extracted_referral_name TEXT DEFAULT '',
                 attachments_json TEXT DEFAULT '[]',
                 message_id_header TEXT DEFAULT '',
                 created_at TEXT NOT NULL
@@ -239,7 +241,9 @@ def init_db() -> None:
         _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "reply_handled", "INTEGER DEFAULT 0")
+        _ensure_column(conn, "messages", "ai_draft_subject", "TEXT DEFAULT ''")
         _ensure_column(conn, "messages", "ai_draft_reply_cn", "TEXT DEFAULT ''")
+        _ensure_column(conn, "messages", "extracted_referral_name", "TEXT DEFAULT ''")
 
         for sk in SECRET_SETTING_KEYS:
             r = conn.execute("SELECT value FROM settings WHERE key = ?", (sk,)).fetchone()

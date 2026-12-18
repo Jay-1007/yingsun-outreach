@@ -23,6 +23,7 @@ from .ai_engine import (
     analyze_product_catalog_media,
     evaluate_and_write_outreach,
     extract_pinned_country_from_prompt,
+    generate_referral_buyer_pitch,
     is_country_matching_target,
     reset_billing_circuit_breaker,
     translate_chinese_to_customer_lang,
@@ -1571,6 +1572,86 @@ async def api_translate_reply(lead_id: int, req: TranslateReq):
         raise HTTPException(500, f"翻译失败: {exc}")
 
 
+class BuyerPitchReq(BaseModel):
+    buyer_email: str
+    buyer_name: str = ""
+
+
+@app.post("/api/inbox/{lead_id}/generate_buyer_pitch")
+async def api_generate_buyer_pitch(lead_id: int, req: BuyerPitchReq):
+    """根据客户转介绍提供的新采购邮箱，专项生成面向新采购决策人的全新标题、外语开发信与中文对照"""
+    buyer_em = (req.buyer_email or "").strip()
+    if not buyer_em or "@" not in buyer_em:
+        raise HTTPException(400, "请先填写有效的采购收件人邮箱")
+
+    with get_conn() as conn:
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone())
+        if not lead:
+            raise HTTPException(404, "客户不存在")
+        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (lead["product_id"],)).fetchone()) or get_active_product()
+        acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (lead.get("assigned_account_id") or 0,)).fetchone())
+        last_in = row_to_dict(
+            conn.execute(
+                "SELECT * FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+                (lead_id,),
+            ).fetchone()
+        )
+
+    person_name = (acc.get("sender_person_name") or "").strip() if acc else ""
+    if (not person_name or person_name.lower() == "auto") and acc and acc.get("email"):
+        person_name = derive_sender_person_from_email(acc["email"])
+    if not person_name:
+        person_name = "Jay"
+
+    buyer_name_hint = (req.buyer_name or "").strip() or ((last_in.get("extracted_referral_name") or "").strip() if last_in else "")
+    referrer_em = (last_in.get("sender") or "") if last_in else (lead.get("email") or "")
+    inbound_txt = (last_in.get("body_original") or "") if last_in else ""
+
+    try:
+        res = await generate_referral_buyer_pitch(
+            lead=lead,
+            product=prod,
+            buyer_email=buyer_em,
+            buyer_name=buyer_name_hint,
+            referrer_email=referrer_em,
+            inbound_text=inbound_txt,
+            sender_person_name=person_name,
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"生成新采购话术失败: {exc}")
+
+    new_subj = (res.get("subject") or "").strip()
+    new_body = (res.get("body_foreign") or "").strip()
+    new_cn = (res.get("body_cn") or "").strip()
+    det_name = (res.get("detected_buyer_name") or buyer_name_hint or "").strip()
+
+    if last_in and last_in.get("id"):
+        with get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE messages SET
+                    extracted_referral_email = ?,
+                    extracted_referral_name = ?,
+                    ai_draft_subject = ?,
+                    ai_draft_reply = ?,
+                    ai_draft_reply_cn = ?
+                WHERE id = ?
+                """,
+                (buyer_em, det_name, new_subj, new_body, new_cn, last_in["id"]),
+            )
+
+    add_log("转介话术", f"已针对 {lead['company_name']} 转介绍新采购邮箱 {buyer_em} 生成专属采购话术与标题", "success")
+    return {
+        "ok": True,
+        "buyer_email": buyer_em,
+        "buyer_name": det_name,
+        "subject": new_subj,
+        "subject_cn": (res.get("subject_cn") or "").strip(),
+        "body_foreign": new_body,
+        "body_cn": new_cn,
+    }
+
+
 @app.post("/api/inbox/{lead_id}/reply")
 async def api_send_manual_reply(
     lead_id: int,
@@ -1606,7 +1687,7 @@ async def api_send_manual_reply(
                 acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 LIMIT 1").fetchone())
 
             last_in = conn.execute(
-                "SELECT message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+                "SELECT sender, message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
                 (lead_id,),
             ).fetchone()
 
@@ -1650,10 +1731,18 @@ async def api_send_manual_reply(
                 att_names.append(safe_name)
                 seen_att_names.add(safe_name.lower())
 
-        reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
-        subj = subject.strip()
-        if not subj.lower().startswith("re:"):
-            subj = f"Re: {subj}"
+        last_in_sender = ((last_in["sender"] if last_in else "") or "").strip().lower()
+        orig_lead_email = (lead.get("email") or "").strip().lower()
+        # 若收件人是客户转介绍的新采购邮箱（与刚才回信的业务员/客服及原联系邮箱均不同），作为全新直达采购邮件发送：不强加 Re:，也不挂旧客服线程 In-Reply-To！
+        is_new_referral_recipient = bool(to_lower_set) and (last_in_sender not in to_lower_set) and (orig_lead_email not in to_lower_set)
+        if is_new_referral_recipient:
+            reply_hdr = ""
+            subj = subject.strip()
+        else:
+            reply_hdr = last_in["message_id_header"] if (last_in and last_in["message_id_header"]) else (lead.get("first_message_id") or "")
+            subj = subject.strip()
+            if not subj.lower().startswith("re:"):
+                subj = f"Re: {subj}"
 
         try:
             msg_id = await send_email_via_account(

@@ -842,32 +842,133 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
     return res
 
 
+def _extract_fallback_referral_email(reply_text: str, sender_email: str = "", own_email: str = "") -> str:
+    """代码层兜底：从转介绍来信正文里提取新提供的采购/业务邮箱（排除发信人自己、我方邮箱与无效系统地址）"""
+    if not reply_text:
+        return ""
+    skip = {(sender_email or "").strip().lower(), (own_email or "").strip().lower()}
+    for m in re.finditer(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15}", reply_text):
+        em = m.group(0).strip().lower()
+        if em in skip or em.endswith(("@yingsunplastics.com", "@yingshunplastics.com")):
+            continue
+        if any(k in em for k in ("noreply", "no-reply", "mailer-daemon", "postmaster", "unsubscribe")):
+            continue
+        return em
+    return ""
+
+
 async def analyze_incoming_reply(
-    lead: Dict[str, Any], product: Dict[str, Any], reply_subject: str, reply_text: str, sender_person_name: str = "Jay"
+    lead: Dict[str, Any],
+    product: Dict[str, Any],
+    reply_subject: str,
+    reply_text: str,
+    sender_person_name: str = "Jay",
+    sender_email: str = "",
 ) -> Dict[str, Any]:
-    prompt = f"""你是一位资深外贸跟单专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {product.get('brand_name') or product.get('name')}）预拟地道母语回复草稿。
-【我方产品】：{product.get('name')} | 卖点：{product.get('selling_points')}
-【客户公司】：{lead.get('company_name')} ({lead.get('country')} · 语言：{lead.get('language')})
+    brand = product.get("brand_name") or product.get("name") or "Yingsun Plastics"
+    prompt = f"""你是一位拥有 15 年外贸 B2B 跟单转化经验的专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {brand}）预拟最精准的新邮件标题与地道商务正文草稿。
+
+【我方身份与产品】：{brand}（中国源头工厂 / China Direct Factory）· 主营：{product.get('name')} ({product.get('category_en')})
+【核心卖点】：{product.get('selling_points')}
+【客户公司】：{lead.get('company_name')} ({lead.get('country')} · 历史沟通语言：{lead.get('language') or '当地母语'})
+【原联系邮箱（刚才回信的人）】：{sender_email or lead.get('email')}
 【客户最新回信标题】：{reply_subject}
 【客户最新回信原文】：
 {reply_text[:3000]}
 
 意图分类（4选1）：
 - "interested"：索要目录/报价单、询问 MOQ/产品细节或表达合作意向
-- "referral"：对方同事告知了负责采购的同事姓名或新邮箱
+- "referral"：对方业务员/客服/同事在信中告知了负责采购/进口/供应商对接的新邮箱或负责人姓名
 - "ooo"：自动休假回复
 - "unsubscribe"：明确拒绝或要求退订
+
+【🚨 极其重要的草稿撰写分流规则（绝不能写错对象！）】：
+1. **如果 intent 为 "referral"（客户转介绍了新采购邮箱！）**：
+   - 你预拟的 `draft_reply_subject` 和 `draft_reply_foreign` 的**收件对象必须是那位『被引荐的新采购负责人 / 采购部』，绝对不是刚才回信的业务员/客服！**
+   - **严禁**称呼刚才回信的业务员名字，**严禁**写「谢谢您帮忙转介绍/请帮忙转交采购」这种对着旧客服说的话！
+   - 开头直接礼貌称呼**新采购负责人姓名**（如果来信里提到了，如 José Augusto；若未提姓名则称呼贵司采购部 / Purchasing Team）；
+   - 第 1 句自然借势背书：点明是**贵司同事（如原发信人姓名或客服/业务团队）推荐我直接联系您**；
+   - 第 2~3 句直接切换为**面向一手采购决策人的直推话术（Buyer Pitch）**：自然亮明我们是**中国源头工厂 {brand}**，直接生产塑料收纳箱、食品密封保鲜盒、塑料垃圾桶等家居塑料品；说明随信附上了最新 PDF 产品目录，点出工厂直供、套叠装柜省海运费、支持混装整柜和贴牌定制的实在优势；最后低门槛询问哪几款贴合贵司渠道，方便为您核算对应型号的 FOB 厂价单。
+   - **标题 `draft_reply_subject`**：为这位新采购生成一条全新的干净专业商务标题（3~8 词，**绝不带 `Re:`**，可自然融入「同事引荐 / 采购对接 + 核心产品目录」），与之前给客服求引荐的旧标题彻底区分开！
+   - 语言选择：优先跟随客户本次回信所用语言（若来信为英文或新采购联系人明显为外籍英文办公则用英语，否则用地道当地商务母语）。
+2. **如果 intent 为 "interested"（原收件人直接询盘/要目录）**：
+   - 正常直接回复该客户，热情自然附上目录/回应对方具体问题，`draft_reply_subject` 留空字符串即可。
+3. **落款铁律**：落款必须严格签 `{sender_person_name} | {brand}`，严禁签成其他业务员名字！
 
 严格输出 JSON：
 {{
   "intent": "interested 或 referral 或 ooo 或 unsubscribe",
-  "summary_tag": "6~10字中文摘要",
+  "summary_tag": "6~10字中文摘要（如：转介采购邮箱及联系人）",
   "body_cn": "客户回信全文准确中文翻译",
-  "extracted_referral_email": "若提供了新采购邮箱则提取，否则空字符串",
-  "draft_reply_foreign": "若为 interested 或 referral，用客户当地商务母语预拟简短自然的回复草稿（落款必须严格签：{sender_person_name} | {product.get('brand_name') or product.get('name')}，严禁签成其他名字）",
+  "extracted_referral_email": "若对方提供了新采购/对接邮箱则精准提取该邮箱，否则空字符串",
+  "extracted_referral_name": "若对方提到了新采购负责人姓名则提取，否则空字符串",
+  "draft_reply_subject": "当 intent 为 referral 且有新采购邮箱时，生成面向新采购的全新专业商务标题（不带Re:）；其他情况留空字符串",
+  "draft_reply_foreign": "预拟的完整正式外语邮件正文（referral 时必须直接面向新采购决策人写，绝不对着原业务员写；落款签 {sender_person_name} | {brand}）",
   "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+    if res.get("intent") == "referral" and not (res.get("extracted_referral_email") or "").strip():
+        fb_em = _extract_fallback_referral_email(reply_text, sender_email=sender_email)
+        if fb_em:
+            res["extracted_referral_email"] = fb_em
+    return res
+
+
+async def generate_referral_buyer_pitch(
+    lead: Dict[str, Any],
+    product: Dict[str, Any],
+    buyer_email: str,
+    buyer_name: str = "",
+    referrer_email: str = "",
+    inbound_text: str = "",
+    sender_person_name: str = "Jay",
+) -> Dict[str, str]:
+    """
+    针对客户转介绍提供的新采购邮箱，专项生成面向『新采购决策人』的新邮件标题、地道外语正文与中文对照翻译
+    （自然引用原同事转介背书 + 中国源头工厂直推产品目录与 FOB 阶梯报价，告别写给旧业务的错位话术！）
+    """
+    brand = product.get("brand_name") or product.get("name") or "Yingsun Plastics"
+    target_lang = (lead.get("language") or "").strip() or "客户来信所用商务语言"
+    prompt = f"""你是一位拥有 15 年实战经验的外贸 B2B 采购开发专家。
+刚才客户公司（{lead.get('company_name')}，{lead.get('country')}）的前台/业务同事（{referrer_email or lead.get('email')}）回信把我们**转介绍**给了真正负责采购的同事！
+现在我们要直接给这位**新采购负责人**发一封全新的专属开发信（随信会附带我方最新 PDF 产品目录）。
+
+【我方身份】：{sender_person_name} | Export Manager，来自 **中国源头工厂 {brand}**
+【主营产品与卖点】：{product.get('name')} ({product.get('category_en')})
+{product.get('selling_points')}
+【新采购目标邮箱】：{buyer_email}
+【新采购联系人姓名（若已知）】：{buyer_name or '请优先从下方转介绍原信中识别，若无则自然称呼贵司采购部/采购经理'}
+【客户公司官网背调摘要】：
+{(lead.get('site_summary') or '')[:1200]}
+【对方同事转介绍来信原文（仅供提取引荐人姓名、新采购姓名及语言风格参考）】：
+{(inbound_text or '')[:1800]}
+
+【🚨 撰写铁律】：
+1. **收件对象 100% 锁定为新采购决策人（{buyer_email}）**：
+   - 开头直接称呼新采购负责人姓名（若原信中提到了如 José Augusto，必须直接写他的名字；否则称呼贵司采购团队）；
+   - **绝对禁止**对着之前联系的客服/业务员说话，**绝对禁止**写「谢谢您帮我转介绍」！
+2. **自然借势「同事引荐背书」**：
+   - 第 1 句自然轻松点出：是贵司同事（如果原信有署名如 Eliza 就写出名字，否则说贵司团队/客服同事）建议我直接把我们工厂的目录发给您看。
+3. **直击采购决策人痛点（75~110 词，真人业务员随和实在口吻，拒绝 AI 官腔）**：
+   - 清晰亮明我们是**中国源头工厂 {brand}**，直接生产塑料收纳箱、食品密封保鲜盒、塑料垃圾桶等塑料日用家居；
+   - 告知附件已附上最新 PDF 产品目录；
+   - 简明点出采购最关心的 2 个实在优势：工厂直供厂价、可套叠装柜大幅省海运费、支持混装整柜与按贵司渠道 OEM 定制；
+   - 低门槛收尾：方便先看下目录里有没有贴合贵司今年采购计划的款式，告诉我感兴趣型号我立刻给您算对应 FOB 阶梯价和装箱数。
+4. **标题要求**：
+   - 生成一条全新的高打开率自然商务标题（3~8 词，**绝不带 `Re:`**，绝不写「中国工厂 —」推销前缀），例如「同事引荐 — 塑料家居目录」或「[客户公司简称] 采购部 — 收纳箱与保鲜盒目录」。
+5. **语言选择**：
+   - 智能适配：如果原转介绍来信是英文，或新采购邮箱/姓名明显属于外籍英文办公，用简洁地道**英语**；否则用客户所在国地道商务母语（参考：{target_lang}）。
+6. **落款铁律**：末尾落款必须严格签 `{sender_person_name} | {brand}`（并附简洁职务/WhatsApp 若产品档案有）。
+
+严格输出 JSON：
+{{
+  "detected_buyer_name": "从上下文或邮箱识别出的新采购姓名（若无留空）",
+  "subject": "面向新采购的全新商务邮件标题（不带 Re:）",
+  "subject_cn": "新标题的中文翻译",
+  "body_foreign": "面向新采购决策人的完整正式外语正文（含 {sender_person_name} | {brand} 落款）",
+  "body_cn": "上述正文的完整准确简体中文对照翻译"
+}}"""
+    return await call_gemini_json(prompt, temperature=0.35, thinking_level="low", skip_rate_limit=True)
 
 
 async def translate_chinese_to_customer_lang(

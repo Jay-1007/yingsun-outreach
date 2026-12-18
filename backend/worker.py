@@ -1340,6 +1340,8 @@ class AutopilotWorker:
                 summary_tag = "客户新回信"
                 body_cn = item["body"]
                 referral_em = ""
+                referral_name = ""
+                draft_subject = ""
                 draft_reply = ""
                 draft_reply_cn = ""
 
@@ -1361,12 +1363,19 @@ class AutopilotWorker:
                         recent_ts.append(now_ts_m)
                         try:
                             ai_rep = await analyze_incoming_reply(
-                                lead, product, item["subject"], item["body"], sender_person_name=acc_person
+                                lead,
+                                product,
+                                item["subject"],
+                                item["body"],
+                                sender_person_name=acc_person,
+                                sender_email=from_em,
                             )
                             intent = ai_rep.get("intent") or "interested"
                             summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
                             body_cn = ai_rep.get("body_cn") or item["body"]
                             referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
+                            referral_name = (ai_rep.get("extracted_referral_name") or "").strip()
+                            draft_subject = (ai_rep.get("draft_reply_subject") or "").strip()
                             draft_reply = ai_rep.get("draft_reply_foreign") or ""
                             draft_reply_cn = ai_rep.get("draft_reply_cn") or ""
                         except Exception:
@@ -1377,14 +1386,14 @@ class AutopilotWorker:
                         """
                         INSERT INTO messages (
                             lead_id, account_id, direction, sender, recipient,
-                            subject, body_original, body_cn, ai_draft_reply, ai_draft_reply_cn,
-                            intent, extracted_referral_email, message_id_header, created_at
-                        ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            subject, body_original, body_cn, ai_draft_subject, ai_draft_reply, ai_draft_reply_cn,
+                            intent, extracted_referral_email, extracted_referral_name, message_id_header, created_at
+                        ) VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             lead["id"], acc["id"], from_em, acc["email"],
-                            item["subject"], item["body"], body_cn, draft_reply, draft_reply_cn,
-                            intent, referral_em, msg_id_hdr or f"local-{now_str()}-{from_em}", now_str(),
+                            item["subject"], item["body"], body_cn, draft_subject, draft_reply, draft_reply_cn,
+                            intent, referral_em, referral_name, msg_id_hdr or f"local-{now_str()}-{from_em}", now_str(),
                         ),
                     )
 

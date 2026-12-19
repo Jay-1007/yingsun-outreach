@@ -1,17 +1,17 @@
 {
-  "version": "1.6.6",
+  "version": "1.6.7",
   "platform": "windows-x64",
-  "build_date": "2026-12-18",
+  "build_date": "2026-12-19",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "客户转介绍新采购邮箱话术全面升级：AI 自动识别对方转介的采购邮箱与采购负责人姓名，直接生成【面向新采购决策人】的全新开发信标题与直推目录话术（自然借势原同事引荐背书，不再对着旧业务/客服说话）",
-    "【客户回信】收件人框旁新增「🎯 按此采购邮箱生成话术」按钮，支持历史转介绍记录自动升级重写，或手动修改采购邮箱后 2 秒一键重生新标题+双语采购话术",
-    "智能发信头保护：发送给转介绍新采购邮箱时自动作为全新直达首封邮件发出，不再误加旧 Re: 前缀或关联旧客服邮件线程"
+    "新增「两段式省钱漏斗（宽进防漏杀）」：先用超短初筛 Prompt + 极简思考秒杀明显无关的铁废站（模糊/潜力站一律放行绝不错杀），不再给废网站白烧 Serper 深挖邮箱次数与 3000 字长写信大 Prompt",
+    "深度适配 gemini-4-helium 独有的 minimal 极简思考档位：搜词、实时翻译与初筛自动启用 minimal 极致省 Token（其他模型或遇 400 自动安全回退 low），写开发信仍保留高质量档位",
+    "同国深挖达第 3 轮接力时日志自动给出省钱提醒（建议换邻国或改用 Google 地图模式）；放宽付费 API 安全间隔下限至 1 秒"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "73c6cd30a00a0ae66b4b03fefc307149e6ac3d908b267adcdc9aa00635789e3d",
+    "backend/ai_engine.py": "35bb6afb1edcb0ad4230d6bda7342f56a08d48fdae1553dabdac92eb393f76f2",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
@@ -21,7 +21,7 @@
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "07aa453c50c0b15fb63bb4545ae41ea26164679c3a534e6ec19dba8247348d94",
+    "backend/worker.py": "b484beeec696e3a33ac00b07daa0b7e8eb235e5cf89921177f74ba7f38957c84",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
     "frontend/index.html": "73e8d480dd60df9c9ba0c8adb5b9db4bc1f37a60b022d189a69e71a26fc5a279"

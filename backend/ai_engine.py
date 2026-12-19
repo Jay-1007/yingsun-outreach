@@ -285,11 +285,11 @@ async def call_gemini_parts_json(
     primary = get_setting("primary_model", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
     fallback = get_setting("fallback_model", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
     effective_thinking = (thinking_level or get_setting("thinking_level", "medium") or "medium").strip().lower()
-    if effective_thinking not in {"low", "medium", "high", "xhigh"}:
+    if effective_thinking not in {"minimal", "low", "medium", "high", "xhigh"}:
         effective_thinking = "medium"
 
     try:
-        min_interval = max(4.0, float(get_setting("ai_interval_seconds", "13") or "13"))
+        min_interval = max(1.0, float(get_setting("ai_interval_seconds", "13") or "13"))
     except ValueError:
         min_interval = 13.0
 
@@ -299,14 +299,18 @@ async def call_gemini_parts_json(
         raise RuntimeError(f"{primary} 今日免费额度已用完，已按设定锁定不切换备用模型，明天自动恢复")
     candidate_chain = [primary]
 
-    def _build_payload(model_name: str, allow_thinking: bool = True) -> Dict[str, Any]:
+    def _build_payload(model_name: str, allow_thinking: bool = True, level_override: Optional[str] = None) -> Dict[str, Any]:
         gen_cfg: Dict[str, Any] = {
             "temperature": temperature,
             "responseMimeType": "application/json",
         }
         m_low = model_name.lower()
-        if allow_thinking and ("gemini-4" in m_low or "gemini-3.8" in m_low or "gemini-3.5" in m_low):
-            gen_cfg["thinkingConfig"] = {"thinkingLevel": effective_thinking}
+        lvl = (level_override or effective_thinking).strip().lower()
+        # 仅 Helium 系列支持极省钱的 minimal 极简思考档位；其余模型自动安全回退为 low，防 400 报错
+        if lvl == "minimal" and "helium" not in m_low:
+            lvl = "low"
+        if allow_thinking and ("gemini-4" in m_low or "helium" in m_low or "gemini-3.8" in m_low or "gemini-3.5" in m_low):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": lvl}
         return {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": gen_cfg,
@@ -321,13 +325,14 @@ async def call_gemini_parts_json(
         for model_name in candidate_chain:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
             use_thinking = True
+            cur_level: Optional[str] = None
             # 临时错误（谷歌服务繁忙 503 / 每分钟限速 429 / 网络瞬时超时）在主模型上阶梯等待重试，绝不切 3.8-flash！
             for attempt in range(max_attempts):
                 if not skip_rate_limit:
                     elapsed = time.monotonic() - _last_call_ts
                     if elapsed < min_interval:
                         await asyncio.sleep(min_interval - elapsed)
-                req_payload = _build_payload(model_name, allow_thinking=use_thinking)
+                req_payload = _build_payload(model_name, allow_thinking=use_thinking, level_override=cur_level)
                 proxy_cfg = get_setting("gemini_proxy", "").strip()
                 try:
                     resp = await smart_http_request(
@@ -369,6 +374,10 @@ async def call_gemini_parts_json(
 
                 body = resp.text[:400]
                 if resp.status_code == 400 and use_thinking and "thinking" in body.lower():
+                    if (cur_level or effective_thinking) == "minimal":
+                        cur_level = "low"
+                        errors.append(f"{model_name} 不兼容 minimal 思考档位，已自动回退为 low")
+                        continue
                     use_thinking = False
                     errors.append(f"{model_name} 不兼容 thinkingConfig，已自动回退默认思考参数")
                     continue
@@ -558,7 +567,7 @@ async def generate_localized_search_queries(
     }}
   ]
 }}"""
-    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="minimal")
     queries = res.get("queries") or []
     valid = []
     for q in queries[:8]:
@@ -687,6 +696,56 @@ def sanitize_cold_subject(subject: str) -> str:
     if cleaned[0].isascii() and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
+
+
+async def quick_prescreen_lead(
+    lead: Dict[str, Any],
+    product: Dict[str, Any],
+    site_summary: str,
+) -> Dict[str, Any]:
+    """
+    两段式省钱漏斗·第1关（宽进严出、极简思考 minimal）：
+    在调用 Serper 深挖邮箱与 3000 字长写信大 Prompt 之前，仅花极少 Token 快速淘汰 100% 确定无关的铁废站；
+    凡有一点可能对口或信息模糊拿不准的潜力买家一律放行（pass=True），确保几乎 0 漏杀的同时大幅砍低 API 与 Serper 成本！
+    """
+    target_country = (lead.get("country") or "").strip()
+    country_clause = (
+        f"本次目标开发国家严格限定为【{target_country}】；若网站明确总部在其他国家（如中国/印度/土耳其/越南/美国等非{target_country}企业），必须判 pass=false。"
+        if target_country
+        else ""
+    )
+    prompt = f"""你是外贸 B2B 买家初筛助手（坚持【宽进防漏杀】原则：宁可多放模糊网站进复审，绝不错杀任何潜在买家！）。
+【我方出口产品】：{product.get('name')}（{product.get('category_en')}）
+{country_clause}
+
+【待初筛网站信息】：
+- 公司/标题：{lead.get('company_name') or ''}
+- 域名：{lead.get('domain') or ''}
+- 摘要：{(lead.get('raw_snippet') or '')[:300]}
+- 官网正文节选：
+{(site_summary or '')[:1400]}
+
+【仅淘汰以下 4 类 100% 确定无关的铁废站（输出 pass=false）】：
+1. 行业完全风马牛不相及（如汽车、医疗器械、纯建筑重工/建材、IT软件、旅游酒店、餐饮外卖、金融保险、房地产、律所）；
+2. 明确属于非目标国企业，或明确为中国/印度/土耳其/越南等面向全球出口的同行制造工厂/行业博客资讯页；
+3. 政府机关、法院、学校、协会商会、新闻媒体、纯废塑料回收/造粒原料厂；
+4. 明确只卖与塑料日用家居/收纳/厨卫/超市百货毫无关系的单一品（如纯服装鞋帽、纯电子数码）。
+
+【宽进铁律】：只要网站有一点点可能经销日用家居、塑料制品、收纳整理、厨卫百货、超市商超供货、百货批发/进口贸易，或者官网抓取文字较少拿不准 → 必须输出 `"pass": true` 放行进入下一关精审！
+
+仅输出极简 JSON：
+{{"pass": true, "country": "识别所在国中文名", "reason": "15字以内简短理由"}}"""
+    try:
+        res = await call_gemini_json(prompt, temperature=0.1, thinking_level="minimal")
+        passed = bool(res.get("pass", True))
+        return {
+            "pass": passed,
+            "country": (res.get("country") or "").strip(),
+            "reason": (res.get("reason") or "").strip() or ("通过宽进初筛" if passed else "行业或国别明显不符"),
+        }
+    except Exception:
+        # 任何网络波动或解析异常默认放行，绝不误杀潜在有效客户
+        return {"pass": True, "country": "", "reason": "初筛异常自动放行防漏杀"}
 
 
 async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, Any]) -> Dict[str, Any]:
@@ -906,7 +965,7 @@ async def analyze_incoming_reply(
   "draft_reply_foreign": "预拟的完整正式外语邮件正文（referral 时必须直接面向新采购决策人写，绝不对着原业务员写；落款签 {sender_person_name} | {brand}）",
   "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
-    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="minimal")
     if res.get("intent") == "referral" and not (res.get("extracted_referral_email") or "").strip():
         fb_em = _extract_fallback_referral_email(reply_text, sender_email=sender_email)
         if fb_em:
@@ -992,7 +1051,7 @@ async def translate_chinese_to_customer_lang(
   "foreign_text": "转化后的完整外语邮件正文",
   "back_translation_cn": "中文核对译文"
 }}"""
-    t_lv = "low" if live_mode else "medium"
+    t_lv = "minimal" if live_mode else "low"
     return await call_gemini_json(prompt, temperature=0.35, thinking_level=t_lv, skip_rate_limit=True)
 
 
@@ -1005,4 +1064,4 @@ async def translate_foreign_to_chinese(foreign_text: str, lead: Dict[str, Any]) 
 {{
   "chinese_text": "完整准确、通顺易懂的简体中文翻译"
 }}"""
-    return await call_gemini_json(prompt, temperature=0.2, thinking_level="low", skip_rate_limit=True)
+    return await call_gemini_json(prompt, temperature=0.2, thinking_level="minimal", skip_rate_limit=True)

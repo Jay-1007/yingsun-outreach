@@ -14,6 +14,7 @@ from .ai_engine import (
     generate_localized_search_queries,
     get_country_profile,
     is_country_matching_target,
+    quick_prescreen_lead,
     sanitize_cold_subject,
     verify_outreach_language_match,
 )
@@ -402,6 +403,8 @@ class AutopilotWorker:
                                 ),
                             )
                         add_log("接力补词", f"当前筛出 {qualified_cnt}/{target_limit} 家可用买家，已自动续写 {len(more_qs)} 组新词（第 {refill_round} 轮接力）补齐剩余缺口", "info")
+                        if refill_round >= 3:
+                            add_log("省钱提醒", f"当前国家已进入第 {refill_round} 轮深挖，头部买家已基本覆盖；若想继续压低单客 API 成本，建议跑完后切换邻国或改用【Google 地图拓客】", "info")
                         return True
                     if not refill_ok:
                         return False
@@ -671,11 +674,27 @@ class AutopilotWorker:
             add_log("硬过滤", f"拦截疑似同行/排除特征网站 {lead['domain']} ({comp_hit})", "info")
             return True
 
+        # 两段式省钱漏斗·第1关（宽进极简初筛）：在烧 Serper 全网深挖邮箱和 3000 字长写信 Prompt 之前，极低成本挡掉 100% 铁废站！
+        gemini_key = get_setting("gemini_api_key", "").strip()
+        if batch_id == 0 and gemini_key:
+            self.current_stage = f"极简初筛判断是否对口: {lead['domain']}"
+            pre = await quick_prescreen_lead(lead, product, info.get("summary_text", ""))
+            if not pre.get("pass", True):
+                pre_country = pre.get("country") or (lead.get("country") or "")
+                pre_reason = f"【轻筛省额拦截】{pre.get('reason') or '行业或国别明显不符'}（已省去深挖邮箱与写信大Prompt费用）"
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE leads SET country = COALESCE(NULLIF(?, ''), country), site_summary = ?, status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
+                        (pre_country, info.get("summary_text", ""), pre_reason, lead["id"]),
+                    )
+                add_log("轻筛省额", f"淘汰无关站点 {lead['domain']} ({pre_country or '未识别'})：{pre.get('reason', '')}", "info")
+                return True
+
         best_email = info.get("best_email") or lead.get("email") or ""
         best_role = info.get("best_role", "general")
         all_emails_list = list(info.get("all_emails") or [])
 
-        # 全网猎头补刀：若官网未找到邮箱，或未找到一手『采购/进口/老板 (buyer)』邮箱，自动去 Google 补搜一次！
+        # 全网猎头补刀：仅对已通过初筛的对口潜力买家，在官网未找到邮箱或未找到一手『采购/进口/老板 (buyer)』邮箱时，再去 Google 补搜一次！
         serper_key = get_setting("serper_api_key", "").strip()
         if (not best_email or best_role != "buyer") and serper_key and lead.get("domain"):
             prof = COUNTRY_PROFILES.get(lead.get("country") or "", {})

@@ -343,6 +343,14 @@ async def api_overview():
             (pid, yday_str),
         ).fetchone()["c"]
 
+        active_task_row = conn.execute(
+            "SELECT id, mode, user_prompt, status, created_at FROM search_tasks WHERE product_id = ? AND status IN ('pending', 'running') ORDER BY id DESC LIMIT 1",
+            (pid,),
+        ).fetchone()
+        pending_analyze_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM leads WHERE product_id = ? AND COALESCE(batch_id, 0) = 0 AND status IN ('discovered', 'scraped')",
+            (pid,),
+        ).fetchone()["c"]
         logs = rows_to_list(
             conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT 30").fetchall()
         )
@@ -363,6 +371,8 @@ async def api_overview():
         "has_gemini_key": bool(settings.get("gemini_api_key", "").strip()),
         "has_serper_key": bool(settings.get("serper_api_key", "").strip()),
         "active_product": active_prod,
+        "active_task": row_to_dict(active_task_row) if active_task_row else None,
+        "pending_analyze_cnt": int(pending_analyze_cnt or 0),
         "products": products,
         "stats": {
             "total_sites": total_sites,
@@ -924,7 +934,26 @@ async def api_start_search_task(req: TaskStartReq):
     pinned_country = pinned["country"] if pinned else ""
     paused_other_cnt = 0
 
+    cancelled_old_tasks = 0
+    cleared_old_buf = 0
     with get_conn() as conn:
+        # 发起新搜客任务时，自动终止历史尚未跑完的旧任务并释放旧缓冲，防止旧任务抢占队列、新任务被卡在后面！
+        c_old = conn.execute(
+            "UPDATE search_tasks SET status = 'cancelled' WHERE product_id = ? AND status IN ('pending', 'running', 'paused')",
+            (prod["id"],),
+        )
+        cancelled_old_tasks = c_old.rowcount or 0
+        c_buf = conn.execute(
+            """
+            UPDATE leads
+            SET status = 'filtered', grade = 'C',
+                grade_reason = '已切换全新拓客任务，自动释放旧任务未分析的候选缓冲（节省API额度）'
+            WHERE product_id = ? AND COALESCE(batch_id, 0) = 0 AND status IN ('discovered', 'scraped')
+            """,
+            (prod["id"],),
+        )
+        cleared_old_buf = c_buf.rowcount or 0
+
         cur = conn.execute(
             """
             INSERT INTO search_tasks (product_id, mode, user_prompt, status, created_at)
@@ -950,11 +979,43 @@ async def api_start_search_task(req: TaskStartReq):
     update_settings({"autopilot_enabled": "1", "active_target_country": pinned_country})
     worker.sync_sleep_prevention()
     mode_cn = "Google 地图拓客" if req.mode == "google_maps" else "Google 全球拓客"
-    add_log("启动任务", f"【{prod['name']}】新建{mode_cn}任务：{prompt_txt[:60]}", "info")
+    replace_tip = f"（已自动终止 {cancelled_old_tasks} 个旧搜客任务并释放 {cleared_old_buf} 条旧缓冲）" if (cancelled_old_tasks or cleared_old_buf) else ""
+    add_log("启动任务", f"【{prod['name']}】新建{mode_cn}任务：{prompt_txt[:60]}{replace_tip}", "info")
     if pinned_country:
         extra_tip = f"，已自动暂缓 {paused_other_cnt} 家其他国家历史待发客户" if paused_other_cnt else ""
         add_log("国家隔离", f"本次发信已锁定仅发送【{pinned_country}】本土客户{extra_tip}，防止与同事跨区撞客", "info")
     return {"ok": True, "task_id": tid, "pinned_country": pinned_country, "paused_other_country": paused_other_cnt}
+
+
+@app.post("/api/tasks/cancel")
+async def api_cancel_search_tasks():
+    """一键彻底终止当前所有进行中的搜客与AI筛选任务（瞬间止损API消耗），但不影响正常发信、自动跟进和客户回信监控！"""
+    prod = get_active_product()
+    pid = int(prod["id"])
+    with get_conn() as conn:
+        c_t = conn.execute(
+            "UPDATE search_tasks SET status = 'cancelled' WHERE product_id = ? AND status IN ('pending', 'running', 'paused')",
+            (pid,),
+        )
+        cancelled_tasks = c_t.rowcount or 0
+        c_b = conn.execute(
+            """
+            UPDATE leads
+            SET status = 'filtered', grade = 'C',
+                grade_reason = '用户手动终止搜客任务，已停止抓取与AI分析以节省API额度'
+            WHERE product_id = ? AND COALESCE(batch_id, 0) = 0 AND status IN ('discovered', 'scraped')
+            """,
+            (pid,),
+        )
+        cleared_buf = c_b.rowcount or 0
+    if cancelled_tasks or cleared_buf:
+        worker.current_stage = "搜客任务已终止（发信与收信正常挂机中）"
+        add_log(
+            "终止搜客",
+            f"已手动终止 {cancelled_tasks} 个搜客任务并清理 {cleared_buf} 条未分析缓冲，已停止继续消耗搜索与 AI 额度（发信与回信监控不受影响）",
+            "warn",
+        )
+    return {"ok": True, "cancelled_tasks": cancelled_tasks, "cleared_buffer": cleared_buf}
 
 
 # ==================== 4. 海关老数据 Excel / CSV 导入与查询 ====================

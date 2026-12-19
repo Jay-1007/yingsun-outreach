@@ -404,16 +404,22 @@ class AutopilotWorker:
                             )
                         add_log("接力补词", f"当前筛出 {qualified_cnt}/{target_limit} 家可用买家，已自动续写 {len(more_qs)} 组新词（第 {refill_round} 轮接力）补齐剩余缺口", "info")
                         if refill_round >= 3:
-                            add_log("省钱提醒", f"当前国家已进入第 {refill_round} 轮深挖，头部买家已基本覆盖；若想继续压低单客 API 成本，建议跑完后切换邻国或改用【Google 地图拓客】", "info")
+                            switch_hint = "建议跑完后换下一个邻国继续拓展" if task.get("mode") == "google_maps" else "建议跑完后切换邻国或改用【Google 地图拓客】"
+                            add_log("省钱提醒", f"当前国家已进入第 {refill_round} 轮深挖，头部买家已基本覆盖；若想继续压低单客 API 成本，{switch_hint}", "info")
                         return True
                     if not refill_ok:
                         return False
             with get_conn() as conn:
                 conn.execute("UPDATE search_tasks SET status = 'done' WHERE id = ?", (task["id"],))
             if target_limit > 0 and qualified_cnt < target_limit:
+                done_hint = (
+                    "【Google 地图拓客】已将主要城市实体批发商扫完，建议直接更换下一个邻国继续拓展"
+                    if task.get("mode") == "google_maps"
+                    else "可换邻国或切换【Google 地图拓客】继续拓展"
+                )
                 add_log(
                     "拓客完成",
-                    f"已完成全部 {refill_round + 1} 轮多角度扩展搜客：在当前搜索条件下实得 {qualified_cnt}/{target_limit} 家有效买家（其余官网无公开邮箱或属同行已过滤），可换邻国或切换【Google 地图拓客】继续拓展",
+                    f"已完成全部 {refill_round + 1} 轮多角度扩展搜客：在当前搜索条件下实得 {qualified_cnt}/{target_limit} 家有效买家（其余官网无公开邮箱或属同行已过滤），{done_hint}",
                     "info",
                 )
             return False

@@ -530,8 +530,12 @@
                 <span id="currentModeBadge" class="pill pill-blue">当前方式：Google 全球拓客</span>
                 <span style="color:var(--muted);">采购邮箱直推目录 · 销售/同事邮箱自动切换「3句话求引荐」</span>
               </div>
-              <button class="btn btn-primary" onclick="startOutreachTask()">开始自动拓客</button>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button id="btnCancelSearchTask" class="btn btn-danger" style="display:none; padding:8px 13px;" onclick="cancelActiveSearchTask()" title="只终止当前搜客与AI筛选任务（立刻停止消耗搜索和AI额度），不影响已筛客户的正常发信、自动跟进与收信">🛑 终止当前搜客</button>
+                <button class="btn btn-primary" onclick="startOutreachTask()">开始自动拓客</button>
+              </div>
             </div>
+            <div id="activeTaskBanner" style="display:none; margin-top:8px; padding:7px 10px; border-radius:8px; background:#eff6ff; border:1px solid #bfdbfe; font-size:12px; color:#1e40af; justify-content:space-between; align-items:center; gap:8px;"></div>
           </div>
 
           <div class="mode-grid">
@@ -1093,6 +1097,27 @@
         document.getElementById('workerStageText').textContent = data.worker_stage || '待命';
         document.getElementById('sideSentStat').textContent = `${data.stats.sent_today} / ${data.stats.daily_cap} 封`;
 
+        // 首页当前搜客任务横幅与「🛑 终止当前搜客」按钮状态同步
+        const activeTask = data.active_task || null;
+        const pendingAnalyze = Number(data.pending_analyze_cnt || 0);
+        const cancelBtn = document.getElementById('btnCancelSearchTask');
+        const taskBanner = document.getElementById('activeTaskBanner');
+        if (cancelBtn) {
+          cancelBtn.style.display = (activeTask || pendingAnalyze > 0) ? 'inline-flex' : 'none';
+        }
+        if (taskBanner) {
+          if (activeTask) {
+            const mLbl = activeTask.mode === 'google_maps' ? 'Google 地图拓客' : 'Google 全球拓客';
+            taskBanner.style.display = 'flex';
+            taskBanner.innerHTML = `<span>🔄 正在执行 <strong>【${mLbl}】</strong>：${escapeHtml((activeTask.user_prompt || '').slice(0, 60))}${pendingAnalyze > 0 ? `（缓冲分析中 ${pendingAnalyze} 家）` : ''}</span><span style="font-size:11px; color:var(--muted);">点「🛑 终止当前搜客」只停搜客省额度，不影响发信与收信</span>`;
+          } else if (pendingAnalyze > 0) {
+            taskBanner.style.display = 'flex';
+            taskBanner.innerHTML = `<span>🔄 搜词已收官，正在消化剩余 <strong>${pendingAnalyze}</strong> 家候选官网抓网与AI分级...</span><span style="font-size:11px; color:var(--muted);">可随时点「🛑 终止当前搜客」立刻停止</span>`;
+          } else {
+            taskBanner.style.display = 'none';
+          }
+        }
+
         // 统计卡片与角标
         document.getElementById('stTotalSites').textContent = data.stats.total_sites;
         document.getElementById('stFilteredSub').textContent = `已自动过滤 ${data.stats.filtered_c} 家无效/同行`;
@@ -1137,6 +1162,19 @@
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
+      }
+    }
+
+    async function cancelActiveSearchTask() {
+      if (!confirm('确定终止当前正在运行的搜客与AI筛选任务吗？\n\n• 立刻停止继续消耗 Google 搜索和 AI 额度\n• 已筛好的待发客户、定时错峰发信、自动跟进与客户回信监控均不受影响！')) {
+        return;
+      }
+      try {
+        const res = await apiJson('/api/tasks/cancel', { method: 'POST' });
+        showToast(`已终止 ${res.cancelled_tasks || 0} 个搜客任务并清理 ${res.cleared_buffer || 0} 条未分析缓冲（发信与收信正常继续）`);
+        refreshOverview();
+      } catch (e) {
+        showToast('终止任务失败: ' + e.message, true);
       }
     }
 

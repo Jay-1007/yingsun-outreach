@@ -16,6 +16,7 @@ from .ai_engine import (
     is_country_matching_target,
     quick_prescreen_lead,
     sanitize_cold_subject,
+    translate_foreign_to_chinese,
     verify_outreach_language_match,
 )
 from .config import COUNTRY_PROFILES
@@ -1360,10 +1361,10 @@ class AutopilotWorker:
                         )
                     add_log("自动回执", f"已静默过滤 {lead['company_name']} 的系统自动送达确认 ({from_em})，不打扰人工待办", "info")
                     continue
-                # 用 AI 分析回信意图与中文翻译
+                # 用 AI 分析回信意图与中文翻译（严禁把外语原文塞进 body_cn 冒充译文！）
                 intent = "interested"
                 summary_tag = "客户新回信"
-                body_cn = item["body"]
+                body_cn = ""
                 referral_em = ""
                 referral_name = ""
                 draft_subject = ""
@@ -1397,14 +1398,23 @@ class AutopilotWorker:
                             )
                             intent = ai_rep.get("intent") or "interested"
                             summary_tag = ai_rep.get("summary_tag") or "客户意向回复"
-                            body_cn = ai_rep.get("body_cn") or item["body"]
+                            body_cn = (ai_rep.get("body_cn") or "").strip()
                             referral_em = (ai_rep.get("extracted_referral_email") or "").strip()
                             referral_name = (ai_rep.get("extracted_referral_name") or "").strip()
                             draft_subject = (ai_rep.get("draft_reply_subject") or "").strip()
                             draft_reply = ai_rep.get("draft_reply_foreign") or ""
                             draft_reply_cn = ai_rep.get("draft_reply_cn") or ""
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            add_log("回信翻译", f"首次分析 {lead['company_name']} 来信时遇瞬时异常，正在自动兜底补译: {str(exc)[:80]}", "warn")
+                        # 若主分析失败或译文仍未含中文字符，自动走轻量极速翻译兜底补译一次
+                        if (item["body"] or "").strip() and len(re.findall(r"[\u4e00-\u9fff]", body_cn)) < 4:
+                            try:
+                                fb_tr = await translate_foreign_to_chinese(item["body"][:3000], lead)
+                                fb_cn = (fb_tr.get("chinese_text") or "").strip()
+                                if len(re.findall(r"[\u4e00-\u9fff]", fb_cn)) >= 2:
+                                    body_cn = fb_cn
+                            except Exception:
+                                pass
 
                 with get_conn() as conn:
                     conn.execute(

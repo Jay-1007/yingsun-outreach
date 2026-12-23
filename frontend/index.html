@@ -1984,8 +1984,11 @@
                 <div dir="auto" style="white-space:pre-line; line-height:1.55; unicode-bidi:plaintext;">${escapeHtml(cleanMailDisplayText(m.body_original))}</div>
               </div>
               <div style="background:#f0f7ff; padding:10px; border-radius:8px; border:1px solid #dbeafe; max-height:260px; overflow-y:auto;">
-                <div style="font-size:11px; color:var(--primary); font-weight:600; margin-bottom:4px;">中文对照翻译</div>
-                <div style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(cleanMailDisplayText(m.body_cn) || '（此邮件暂无中文译文记录）')}</div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+                  <span style="font-size:11px; color:var(--primary); font-weight:600;">中文对照翻译</span>
+                  ${isIn ? `<button id="btnRetransMsg-${m.id}" type="button" class="btn btn-secondary" style="padding:1px 7px; font-size:10.5px;" onclick="retranslateInboundMsg(${m.id})">🔄 重新翻译</button>` : ''}
+                </div>
+                <div id="msgCnBody-${m.id}" style="white-space:pre-line; line-height:1.55; color:#1e3a8a;">${escapeHtml(m.needs_translation ? '⏳ 检测到该来信尚未译成中文，正在自动补译...' : (cleanMailDisplayText(m.body_cn) || '（此邮件暂无中文译文记录）'))}</div>
               </div>
             </div>
             ${attBadgeHtml}
@@ -2089,6 +2092,10 @@
         window._replySelectedFiles = [];
         renderReplySelectedFiles();
         initLiveReplyTranslation(lead.id);
+        // 自动补译当前会话中任何因历史网络波动未成功译成中文的客户来信！
+        msgs.filter(m => m.direction === 'inbound' && m.needs_translation).forEach(m => {
+          retranslateInboundMsg(m.id, { silent: true });
+        });
         if (isReferralFlow && !(lastInbound.ai_draft_subject || '').trim()) {
           // 历史转介绍会话尚无面向新采购的专属标题与话术，打开时自动升级重写一次！
           generateBuyerPitchForInbox(lead.id, { auto: true });
@@ -2098,6 +2105,28 @@
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
+      }
+    }
+
+    async function retranslateInboundMsg(msgId, opts = {}) {
+      const btn = document.getElementById('btnRetransMsg-' + msgId);
+      const bodyEl = document.getElementById('msgCnBody-' + msgId);
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 翻译中...'; }
+      if (bodyEl && !opts.silent) bodyEl.textContent = '⏳ 正在重新翻译成简体中文...';
+      try {
+        const res = await apiJson(`/api/inbox/message/${msgId}/retranslate`, { method: 'POST' });
+        const curEl = document.getElementById('msgCnBody-' + msgId);
+        if (curEl && res.body_cn) curEl.textContent = cleanMailDisplayText(res.body_cn);
+        if (!opts.silent) showToast('来信中文翻译已更新并保存！');
+      } catch (e) {
+        const curEl = document.getElementById('msgCnBody-' + msgId);
+        if (curEl && curEl.textContent.includes('正在自动补译')) {
+          curEl.textContent = '（自动补译暂时失败，请点右上角「🔄 重新翻译」重试）';
+        }
+        if (!opts.silent) showToast('重新翻译失败: ' + e.message, true);
+      } finally {
+        const curBtn = document.getElementById('btnRetransMsg-' + msgId);
+        if (curBtn) { curBtn.disabled = false; curBtn.textContent = '🔄 重新翻译'; }
       }
     }
 

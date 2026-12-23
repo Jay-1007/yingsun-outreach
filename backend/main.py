@@ -1523,6 +1523,22 @@ async def api_mark_inbox_handled(lead_id: int, req: MarkHandledReq):
     return {"ok": True, "handled": req.handled}
 
 
+def _needs_chinese_translation(body_orig: str, body_cn: str) -> bool:
+    """判断客户来信是否缺失有效中文翻译（兼容历史上因网络波动把外语原文直接塞进 body_cn 的旧记录）"""
+    orig = (body_orig or "").strip()
+    if len(orig) < 8:
+        return False
+    # 若原文自身已经是中文为主，则无需再译
+    if len(re.findall(r"[\u4e00-\u9fff]", orig)) >= 10:
+        return False
+    cn = (body_cn or "").strip()
+    if not cn:
+        return True
+    if len(re.findall(r"[\u4e00-\u9fff]", cn)) < 4:
+        return True
+    return False
+
+
 @app.get("/api/inbox/{lead_id}/thread")
 async def api_get_thread(lead_id: int):
     with get_conn() as conn:
@@ -1574,7 +1590,39 @@ async def api_get_thread(lead_id: int):
         for m in msgs:
             if m.get("ai_draft_reply") and re.search(r"(?m)^Jay\s*\|", m["ai_draft_reply"]):
                 m["ai_draft_reply"] = re.sub(r"(?m)^Jay\s*\|", f"{via_person} |", m["ai_draft_reply"])
+    for m in msgs:
+        if m.get("direction") == "inbound" and (m.get("intent") or "") not in ("bounce", "auto_ack"):
+            m["needs_translation"] = _needs_chinese_translation(m.get("body_original", ""), m.get("body_cn", ""))
+        else:
+            m["needs_translation"] = False
     return {"lead": lead, "messages": msgs}
+
+
+@app.post("/api/inbox/message/{msg_id}/retranslate")
+async def api_retranslate_inbound_message(msg_id: int):
+    """重新翻译单条客户来信（自动修复历史上因瞬时超时未译成中文的来信），并持久化回写数据库"""
+    with get_conn() as conn:
+        msg = row_to_dict(conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone())
+        if not msg:
+            raise HTTPException(404, "消息不存在")
+        lead = row_to_dict(conn.execute("SELECT * FROM leads WHERE id = ?", (msg["lead_id"],)).fetchone()) or {}
+
+    orig = (msg.get("body_original") or "").strip()
+    if not orig:
+        raise HTTPException(400, "该邮件正文为空，无法翻译")
+
+    try:
+        res = await translate_foreign_to_chinese(orig[:3500], lead)
+        cn_text = (res.get("chinese_text") or "").strip()
+    except Exception as exc:
+        raise HTTPException(500, f"重新翻译失败: {exc}")
+
+    if not cn_text:
+        raise HTTPException(500, "AI 未返回有效译文，请稍后重试")
+
+    with get_conn() as conn:
+        conn.execute("UPDATE messages SET body_cn = ? WHERE id = ?", (cn_text, msg_id))
+    return {"ok": True, "msg_id": msg_id, "body_cn": cn_text}
 
 
 @app.post("/api/inbox/poll_now")

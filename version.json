@@ -1,13 +1,13 @@
 {
-  "version": "1.6.8",
+  "version": "1.6.9",
   "platform": "windows-x64",
-  "build_date": "2026-12-19",
+  "build_date": "2026-12-23",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "首页新增「🛑 终止当前搜客」红色按钮与当前任务实时状态条：一键终止搜客与AI筛选瞬间止损API消耗，同时已筛好的待发客户、错峰发信、自动跟进与回信监控全部不受影响",
-    "修复下达新拓客任务时旧任务未自动终止导致抢占队列的 Bug：新任务立即上位，自动取消未跑完旧任务并释放旧缓冲",
-    "修复【Google 地图拓客】收官和省钱提醒日志仍误提示「切换Google地图」的文案 Bug"
+    "修复客户来信因收信瞬间网络波动/超时未翻译成中文、导致右侧中文框原样显示外语的 Bug：不再把外语冒充译文，且首译失败时自动触发轻量兜底补译",
+    "【客户回信】支持自动检测历史未翻译成功的来信，打开会话时 1~2 秒内自动静默补译成简体中文并永久存入数据库",
+    "每条客户来信右上角新增「🔄 重新翻译」按钮，随时可一键重新翻译"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -17,13 +17,13 @@
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2bc9332967632110f50620d44eff2e833243284bf2ee431e5e82b6ef5100e9ca",
     "backend/mailer.py": "9d3adf5c0565712cf0c773893a498e5c24929bd4eea6f5d9c0abfbef1baac04a",
-    "backend/main.py": "54aa3ce4af712f3f34d1d84898ef1d8209fe1636339683aff6774b9e7334d90a",
+    "backend/main.py": "58dc3b0988d2c990668d9e77d136142ce89db98d5cc9f3838ee0646042c2776a",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
-    "backend/worker.py": "1e0216490ef9095dfd850f5d34a30f664339c88b3410458f2c95cb657da3120f",
+    "backend/worker.py": "b9430e00d22388cbb0420915799e18e3877c4b856414feac88cc63c01ca157b4",
     "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
     "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "dcc9ea9a5b44d420d6bc7256676578f868c383be91dca61e158630be161fd89b"
+    "frontend/index.html": "6518b19aab07b9b2f0661952e3d8a77409f5d3a5ae80994a835c1d82db897a4a"
   }
 }

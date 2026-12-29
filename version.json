@@ -1,12 +1,12 @@
 {
-  "version": "1.7.0",
+  "version": "1.7.1",
   "platform": "windows-x64",
   "build_date": "2026-12-29",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "全新商用品牌正式升级为「智拓AI」（ZhiTuo AI）并上线专属高清深蓝全球拓展 Logo（icon.png / favicon.ico）",
-    "全面完成通用外贸工厂去行业化改造：界面按钮、标题、群推送与 AI 写信风格提示全面通用化，适配任意外贸行业工厂（同时 100% 保留现有客户库、邮箱与产品档案无损继承）"
+    "换装用户选定的「方案1 · 黑曜石极简光刃 Z」官方 Logo（icon.png / favicon.ico / macOS 智拓AI.app 同步焕新）",
+    "彻底修复 Mac 端侧边栏重复重叠问题并刷新图标缓存版本号"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -21,8 +21,8 @@
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
     "backend/worker.py": "b9430e00d22388cbb0420915799e18e3877c4b856414feac88cc63c01ca157b4",
-    "frontend/favicon.ico": "c7d7ee777631ad2833a46e96f0ed3fc4f078f0854cf72584c7f6734c014eb739",
-    "frontend/icon.png": "c6fd733f19709f0d01df68821942006e954e949d82738d0e3c94a5fd462810a4",
-    "frontend/index.html": "946619996df95992ed77e79f906b867442b3cf4f205890dca5b3fdc76124bdf2"
+    "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
+    "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
+    "frontend/index.html": "a30668dc9b2a932c5600e0d15ba04343cf70135014db3d902edd21700391b0b9"
   }
 }

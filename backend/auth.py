@@ -98,6 +98,12 @@ def validate_username(username: str) -> str:
     return u
 
 
+def _ensure_auth_column(conn: sqlite3.Connection, table: str, col: str, definition: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+
+
 def init_auth_db() -> None:
     if not is_cloud_mode():
         return
@@ -112,6 +118,7 @@ def init_auth_db() -> None:
                 role TEXT NOT NULL DEFAULT 'user',
                 workspace_id TEXT NOT NULL,
                 workspace_label TEXT DEFAULT '',
+                company_group TEXT DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 token_version INTEGER NOT NULL DEFAULT 1,
                 last_login_at TEXT DEFAULT '',
@@ -119,22 +126,26 @@ def init_auth_db() -> None:
             );
             """
         )
+        _ensure_auth_column(conn, "users", "company_group", "TEXT DEFAULT ''")
         # 若通过环境变量指定了初始超级管理员账号，自动建号（幂等不覆盖已有密码）
         init_user = os.environ.get("ZHITUO_INIT_ADMIN_USER", "").strip()
         init_pass = os.environ.get("ZHITUO_INIT_ADMIN_PASS", "").strip()
         init_label = os.environ.get("ZHITUO_INIT_ADMIN_LABEL", "总部主空间").strip() or "总部主空间"
+        init_group = os.environ.get("ZHITUO_INIT_COMPANY_GROUP", "盈顺").strip()
         if init_user and init_pass:
             u_clean = validate_username(init_user)
-            exists = conn.execute("SELECT id FROM users WHERE lower(username) = lower(?)", (u_clean,)).fetchone()
+            exists = conn.execute("SELECT id, company_group FROM users WHERE lower(username) = lower(?)", (u_clean,)).fetchone()
             if not exists:
                 ws_id = sanitize_workspace_id(u_clean)
                 conn.execute(
                     """
-                    INSERT INTO users (username, password_hash, display_name, role, workspace_id, workspace_label, enabled, token_version, created_at)
-                    VALUES (?, ?, ?, 'admin', ?, ?, 1, 1, ?)
+                    INSERT INTO users (username, password_hash, display_name, role, workspace_id, workspace_label, company_group, enabled, token_version, created_at)
+                    VALUES (?, ?, ?, 'admin', ?, ?, ?, 1, 1, ?)
                     """,
-                    (u_clean, hash_password(init_pass), "超级管理员", ws_id, init_label, _now_str()),
+                    (u_clean, hash_password(init_pass), "超级管理员", ws_id, init_label, init_group, _now_str()),
                 )
+            elif init_group and not (exists["company_group"] or "").strip():
+                conn.execute("UPDATE users SET company_group = ? WHERE id = ?", (init_group, exists["id"]))
 
 
 def check_rate_limit(client_ip: str) -> Optional[str]:
@@ -186,6 +197,7 @@ def _public_user_dict(row: Dict[str, Any]) -> Dict[str, Any]:
         "role": row.get("role") or "user",
         "workspace_id": row["workspace_id"],
         "workspace_label": row.get("workspace_label") or row["workspace_id"],
+        "company_group": (row.get("company_group") or "").strip(),
         "enabled": int(row.get("enabled", 1)),
         "token_version": int(row.get("token_version", 1)),
         "last_login_at": row.get("last_login_at") or "",
@@ -252,6 +264,34 @@ def list_active_workspace_ids() -> List[str]:
         return [str(r["workspace_id"]) for r in rows if r["workspace_id"]]
 
 
+def list_peer_workspace_ids_in_same_group(current_ws_id: Optional[str]) -> List[str]:
+    """返回与当前工作空间属于同一非空公司防撞组 (company_group) 的其他独立工作空间 ID，用于后台隐形防撞单（零泄密）"""
+    if not is_cloud_mode() or not current_ws_id:
+        return []
+    try:
+        with _get_auth_conn() as conn:
+            grp_rows = conn.execute(
+                "SELECT DISTINCT trim(company_group) AS g FROM users WHERE workspace_id = ? AND trim(COALESCE(company_group, '')) != ''",
+                (current_ws_id,),
+            ).fetchall()
+            groups = [r["g"] for r in grp_rows if r["g"]]
+            if not groups:
+                return []
+            placeholders = ",".join("?" for _ in groups)
+            peer_rows = conn.execute(
+                f"""
+                SELECT DISTINCT workspace_id FROM users
+                WHERE workspace_id != ?
+                  AND trim(COALESCE(company_group, '')) IN ({placeholders})
+                ORDER BY workspace_id ASC
+                """,
+                [current_ws_id, *groups],
+            ).fetchall()
+            return [str(r["workspace_id"]) for r in peer_rows if r["workspace_id"]]
+    except Exception:
+        return []
+
+
 def create_user(
     username: str,
     password: str,
@@ -260,11 +300,13 @@ def create_user(
     workspace_mode: str = "isolated",
     shared_workspace_id: str = "",
     workspace_label: str = "",
+    company_group: str = "",
 ) -> Dict[str, Any]:
     u = validate_username(username)
     if len((password or "").strip()) < 6:
         raise ValueError("密码长度至少需要 6 位")
     clean_role = "admin" if role == "admin" else "user"
+    clean_group = (company_group or "").strip()[:40]
 
     if workspace_mode == "shared":
         ws_id = sanitize_workspace_id(shared_workspace_id)
@@ -273,29 +315,40 @@ def create_user(
         ws_lbl = (workspace_label or "").strip() or f"共享空间 ({ws_id})"
     else:
         ws_id = sanitize_workspace_id(f"ws_{u}")
-        ws_lbl = (workspace_label or "").strip() or f"{display_name or u} 独立工厂空间"
+        ws_lbl = (workspace_label or "").strip() or f"{display_name or u} 独立空间"
 
     with _get_auth_conn() as conn:
         dup = conn.execute("SELECT id FROM users WHERE lower(username) = lower(?)", (u,)).fetchone()
         if dup:
             raise ValueError(f"账号 {u} 已存在，请更换其他账号名")
         if workspace_mode == "shared":
-            # 复用已有空间的中文名称
             ex = conn.execute(
-                "SELECT workspace_label FROM users WHERE workspace_id = ? AND workspace_label != '' LIMIT 1",
+                "SELECT workspace_label, company_group FROM users WHERE workspace_id = ? LIMIT 1",
                 (ws_id,),
             ).fetchone()
-            if ex and not (workspace_label or "").strip():
-                ws_lbl = ex["workspace_label"]
+            if ex:
+                if not (workspace_label or "").strip() and ex["workspace_label"]:
+                    ws_lbl = ex["workspace_label"]
+                if not clean_group and ex["company_group"]:
+                    clean_group = ex["company_group"]
         conn.execute(
             """
-            INSERT INTO users (username, password_hash, display_name, role, workspace_id, workspace_label, enabled, token_version, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+            INSERT INTO users (username, password_hash, display_name, role, workspace_id, workspace_label, company_group, enabled, token_version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?)
             """,
-            (u, hash_password(password), (display_name or u).strip(), clean_role, ws_id, ws_lbl, _now_str()),
+            (u, hash_password(password), (display_name or u).strip(), clean_role, ws_id, ws_lbl, clean_group, _now_str()),
         )
         row = conn.execute("SELECT * FROM users WHERE username = ?", (u,)).fetchone()
         return _public_user_dict(dict(row))
+
+
+def admin_update_user_group(username: str, company_group: str) -> None:
+    clean_group = (company_group or "").strip()[:40]
+    with _get_auth_conn() as conn:
+        row = conn.execute("SELECT id, workspace_id FROM users WHERE username = ?", (username,)).fetchone()
+        if not row:
+            raise ValueError("账号不存在")
+        conn.execute("UPDATE users SET company_group = ? WHERE workspace_id = ?", (clean_group, row["workspace_id"]))
 
 
 def change_own_password(username: str, old_password: str, new_password: str) -> None:

@@ -1,24 +1,23 @@
 {
-  "version": "1.7.2",
+  "version": "1.7.3",
   "platform": "windows-x64",
   "build_date": "2026-12-29",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "系统设置新增「📦 一键导出全部数据 (.zip)」与「📥 导入迁移包」（支持完整覆盖恢复 + 同事电脑数据智能去重合并）",
-    "新增云端多租户协同与独立工厂物理隔离架构，支持 Windows / Mac / 手机实时同步与 24 小时云端挂机",
-    "自动修复跨系统（Windows → 云端 Linux）图册附件路径与本地代理切换云端直连"
+    "系统设置新增「📦 一键导出全部数据 (.zip)」与「📥 导入迁移包」（支持覆盖恢复与智能去重合并）",
+    "云端版新增「📊 老板业绩监管总览」与「🛡️ 同公司隐形防撞单保护」（业务员 100% 隐私隔离，后台静默避重零泄密）"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
     "backend/ai_engine.py": "28176d4a54c4dc085adfcc35cdb40f9956d841a624aaf79fbbbef85cf153bb26",
-    "backend/auth.py": "ffd8a376fe4b48fe00b4fd500d1c21ba99c5a37730d9d3fbb6c4f8c654034edf",
+    "backend/auth.py": "22ae2a76037c9baf18520e060692f63ddad990016a710debfeeb0aca9155deaf",
     "backend/config.py": "0716897eab9750d166a8955d9a99be770cba67e542bd0cd6693606156b9f2c0f",
     "backend/crypto_store.py": "d786ad89e96be842111cf07e9af95eed1e7d1c31db74be13bc637465857b9588",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "466ce4be90911c10494cad4e60f3a23e932dc0cf7d3229b44a0d51cd651a65d8",
+    "backend/database.py": "676431093a69493fe83a10850b12f77ec5d02e7e73a39ea52bab5a11eea98483",
     "backend/mailer.py": "5a6b2664a5cab317a641e693d34bc4f7be26b46426a96a259e2e35dda9382720",
-    "backend/main.py": "947731c11080e0f6ad6a3ec38ea3298a895c4a0dac2984254a70812ef0ea06e8",
+    "backend/main.py": "35060fd968aaaee0b24677c4714e60425cf629cb4d815bae7f6172760c896816",
     "backend/migration.py": "e677027aa50fd36684196457299059c2c5b3f9fc53811fe5c4c6f9c588fcb639",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
@@ -26,6 +25,6 @@
     "backend/worker.py": "1eb427d9e53f5faaaa50e3fd2114435ca6f839581a063d3340c8c89c4003622c",
     "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
     "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
-    "frontend/index.html": "15470504c9c125878b8db575d1c1138d1c7ed0d21932a6d3a46ef968ab91b1ab"
+    "frontend/index.html": "ababa9a549b590d431d5869115e087f89272276b491baedee74e3e0aca8be515"
   }
 }

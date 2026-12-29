@@ -37,6 +37,7 @@ from .auth import (
     admin_delete_user,
     admin_reset_password,
     admin_toggle_user,
+    admin_update_user_group,
     authenticate_user,
     change_own_password,
     check_rate_limit,
@@ -341,13 +342,18 @@ class AdminCreateUserReq(BaseModel):
     password: str
     display_name: str = ""
     role: str = "user"
-    workspace_mode: str = "isolated"  # isolated=独立工厂空间 / shared=同公司协同共享空间
+    workspace_mode: str = "isolated"  # isolated=独立数据空间 / shared=共享同一空间
     shared_workspace_id: str = ""
     workspace_label: str = ""
+    company_group: str = ""
 
 
 class AdminResetPasswordReq(BaseModel):
     new_password: str
+
+
+class AdminUpdateGroupReq(BaseModel):
+    company_group: str = ""
 
 
 # ==================== 0. 云端账号认证、子账号管理与一键数据迁移 ====================
@@ -479,12 +485,152 @@ async def api_admin_create_user(req: AdminCreateUserReq, request: Request):
             workspace_mode=req.workspace_mode,
             shared_workspace_id=shared_ws,
             workspace_label=req.workspace_label,
+            company_group=req.company_group,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     with workspace_context(created["workspace_id"]):
         init_db()
     return {"ok": True, "user": created}
+
+
+@app.post("/api/admin/users/{username}/group")
+async def api_admin_update_group(username: str, req: AdminUpdateGroupReq):
+    try:
+        admin_update_user_group(username, req.company_group)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "company_group": (req.company_group or "").strip()}
+
+
+@app.get("/api/admin/overview_stats")
+async def api_admin_overview_stats():
+    """超级管理员专属：老板团队业绩监管视图（仅汇总各独立空间的关键KPI，业务员间依然100%隔离隐私）"""
+    if not is_cloud_mode():
+        return {"summary": {}, "workspaces": []}
+
+    users = list_users()
+    ws_groups: Dict[str, Dict[str, Any]] = {}
+    for u in users:
+        wid = u["workspace_id"]
+        if wid not in ws_groups:
+            ws_groups[wid] = {
+                "workspace_id": wid,
+                "workspace_label": u.get("workspace_label") or wid,
+                "company_group": u.get("company_group") or "",
+                "members": [],
+                "any_enabled": False,
+                "last_login_at": "",
+            }
+        ws_groups[wid]["members"].append({
+            "username": u["username"],
+            "display_name": u["display_name"],
+            "role": u["role"],
+            "enabled": u["enabled"],
+        })
+        if u["enabled"]:
+            ws_groups[wid]["any_enabled"] = True
+        if u.get("last_login_at") and u["last_login_at"] > ws_groups[wid]["last_login_at"]:
+            ws_groups[wid]["last_login_at"] = u["last_login_at"]
+
+    yday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    tday_str = today_str()
+    rows_out: List[Dict[str, Any]] = []
+    totals = {
+        "workspaces_count": 0,
+        "running_count": 0,
+        "online_accounts": 0,
+        "sent_today": 0,
+        "daily_cap": 0,
+        "yesterday_sent": 0,
+        "grade_ab": 0,
+        "queued_cnt": 0,
+        "sent_total": 0,
+        "replied_total": 0,
+        "pending_replies": 0,
+        "bounced_total": 0,
+    }
+
+    for wid, meta in ws_groups.items():
+        with workspace_context(wid):
+            init_db()
+            reset_daily_counters_if_needed()
+            with get_conn() as conn:
+                auto_on = get_setting("autopilot_enabled", "0") == "1"
+                accs = conn.execute(
+                    "SELECT enabled, sent_today, daily_limit FROM mail_accounts"
+                ).fetchall()
+                online_accs = sum(1 for a in accs if int(a["enabled"] or 0) == 1)
+                sent_today = sum(int(a["sent_today"] or 0) for a in accs if int(a["enabled"] or 0) == 1)
+                daily_cap = sum(int(a["daily_limit"] or 0) for a in accs if int(a["enabled"] or 0) == 1)
+
+                yday_sent = conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE direction = 'outbound' AND substr(created_at, 1, 10) = ?",
+                    (yday_str,),
+                ).fetchone()["c"]
+                today_leads = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE grade IN ('A','B') AND substr(created_at, 1, 10) = ?",
+                    (tday_str,),
+                ).fetchone()["c"]
+                total_sites = conn.execute("SELECT COUNT(*) AS c FROM leads").fetchone()["c"]
+                grade_ab = conn.execute("SELECT COUNT(*) AS c FROM leads WHERE grade IN ('A','B')").fetchone()["c"]
+                queued_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != ''"
+                ).fetchone()["c"]
+                sent_total = conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE direction = 'outbound'"
+                ).fetchone()["c"]
+                replied_total = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE status = 'replied'"
+                ).fetchone()["c"]
+                pending_replies = conn.execute(
+                    f"SELECT COUNT(*) AS c FROM leads WHERE {_need_reply_sql('leads')}"
+                ).fetchone()["c"]
+                bounced_total = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE status = 'bounced'"
+                ).fetchone()["c"]
+                top_countries = [
+                    r["country"]
+                    for r in conn.execute(
+                        "SELECT country, COUNT(*) AS c FROM leads WHERE grade IN ('A','B') AND country != '' GROUP BY country ORDER BY c DESC LIMIT 3"
+                    ).fetchall()
+                ]
+                stage = worker.current_stage
+
+        item = {
+            **meta,
+            "autopilot_enabled": auto_on,
+            "worker_stage": stage,
+            "online_accounts": int(online_accs),
+            "sent_today": int(sent_today),
+            "daily_cap": int(daily_cap),
+            "yesterday_sent": int(yday_sent or 0),
+            "today_ab": int(today_leads or 0),
+            "total_sites": int(total_sites or 0),
+            "grade_ab": int(grade_ab or 0),
+            "queued_cnt": int(queued_cnt or 0),
+            "sent_total": int(sent_total or 0),
+            "replied_total": int(replied_total or 0),
+            "pending_replies": int(pending_replies or 0),
+            "bounced_total": int(bounced_total or 0),
+            "top_countries": top_countries,
+        }
+        rows_out.append(item)
+        totals["workspaces_count"] += 1
+        if auto_on:
+            totals["running_count"] += 1
+        totals["online_accounts"] += item["online_accounts"]
+        totals["sent_today"] += item["sent_today"]
+        totals["daily_cap"] += item["daily_cap"]
+        totals["yesterday_sent"] += item["yesterday_sent"]
+        totals["grade_ab"] += item["grade_ab"]
+        totals["queued_cnt"] += item["queued_cnt"]
+        totals["sent_total"] += item["sent_total"]
+        totals["replied_total"] += item["replied_total"]
+        totals["pending_replies"] += item["pending_replies"]
+        totals["bounced_total"] += item["bounced_total"]
+
+    return {"summary": totals, "workspaces": rows_out}
 
 
 @app.post("/api/admin/users/{username}/reset_password")

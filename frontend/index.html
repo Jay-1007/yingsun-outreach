@@ -275,79 +275,145 @@
     </div>
   </div>
 
-  <!-- 超级管理员：子账号与多工厂空间管理弹窗 -->
+  <!-- 超级管理员：老板业绩监管视图 & 子账号防撞分组管理弹窗 -->
   <div id="adminUsersModal" class="modal-mask">
-    <div class="modal-box" style="max-width:740px; max-height:88vh; overflow-y:auto;">
+    <div class="modal-box" style="max-width:920px; max-height:90vh; overflow-y:auto;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <div>
-          <strong style="font-size:15px;">👥 子账号与多工厂空间管理</strong>
-          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">支持「同公司协同共享客户库（防撞客）」与「其他工厂 100% 物理隔离独立空间」两种开通模式</div>
+          <strong style="font-size:15.5px;">📊 老板监管视图 & 子账号防撞管理</strong>
+          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">业务员之间 100% 隐私隔离（互不可见客户/邮箱/回信），同公司防撞组自动隐形避重，老板可一眼掌握全团队实时业绩</div>
         </div>
         <button onclick="document.getElementById('adminUsersModal').style.display='none'" style="color:var(--muted); font-size:18px;">✕</button>
       </div>
 
-      <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px;">
-        <div style="font-weight:700; font-size:13px; margin-bottom:10px;">➕ 开通新账号</div>
-        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:9px; margin-bottom:10px;">
-          <div>
-            <label class="label">登录账号（字母/数字）</label>
-            <input id="auUsername" class="input" placeholder="如 colleague1 或 factoryA" />
+      <!-- 顶部 Tab 切换 -->
+      <div style="display:flex; gap:8px; margin-bottom:14px; border-bottom:1px solid var(--border); padding-bottom:10px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px;">
+          <button id="adminTabBtnMonitor" class="btn btn-primary" onclick="switchAdminModalTab('monitor')">📊 老板业绩监管总览</button>
+          <button id="adminTabBtnUsers" class="btn btn-secondary" onclick="switchAdminModalTab('users')">👥 子账号与防撞分组管理</button>
+        </div>
+        <button class="btn btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="refreshAdminModalCurrentTab()">🔄 刷新数据</button>
+      </div>
+
+      <!-- Tab 1: 老板业绩监管视图 -->
+      <div id="adminTabMonitor">
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:14px;">
+          <div class="stat-box" style="padding:11px 13px;">
+            <div class="stat-label">团队独立空间 / 运行中</div>
+            <div id="admSumSpaces" class="stat-num" style="font-size:19px;">0 / 0</div>
+            <div id="admSumAccs" class="stat-sub">在线发信邮箱 0 个</div>
           </div>
-          <div>
-            <label class="label">初始密码（至少6位）</label>
-            <input id="auPassword" type="text" class="input" placeholder="如 Factory@2026" />
+          <div class="stat-box" style="padding:11px 13px;">
+            <div class="stat-label">全员今日已发 / 总上限</div>
+            <div id="admSumSentToday" class="stat-num" style="font-size:19px; color:var(--primary);">0 / 0</div>
+            <div id="admSumYdaySent" class="stat-sub">昨日全员已发 0 封</div>
           </div>
-          <div>
-            <label class="label">备注名称 / 工厂名</label>
-            <input id="auDisplayName" class="input" placeholder="如 同事小李 / 永康五金厂" />
+          <div class="stat-box" style="padding:11px 13px;">
+            <div class="stat-label">全员累计精准买家 (A/B)</div>
+            <div id="admSumAB" class="stat-num" style="font-size:19px;">0</div>
+            <div id="admSumQueued" class="stat-sub">待发队列 0 · 累计发出 0 封</div>
+          </div>
+          <div class="stat-box" style="padding:11px 13px;">
+            <div class="stat-label">待人工回复 / 累计回信</div>
+            <div id="admSumReplies" class="stat-num" style="font-size:19px; color:var(--success);">0 / 0</div>
+            <div id="admSumBounces" class="stat-sub">累计系统退信 0 封</div>
           </div>
         </div>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
-          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1px solid var(--border); background:#fff; cursor:pointer;">
-            <input type="radio" name="auWsMode" value="shared" checked onchange="toggleAuWsMode()" style="margin-top:2px;" />
-            <div>
-              <div style="font-weight:600; font-size:12.5px;">🤝 同公司协同成员（共享客户库/防撞客）</div>
-              <div style="font-size:11px; color:var(--muted); margin-top:2px;">适合本公司同事：独立登录账密，实时共享同一套客户库、发件记录与回信，绝不重复开发买家</div>
-            </div>
-          </label>
-          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1px solid var(--border); background:#fff; cursor:pointer;">
-            <input type="radio" name="auWsMode" value="isolated" onchange="toggleAuWsMode()" style="margin-top:2px;" />
-            <div>
-              <div style="font-weight:600; font-size:12.5px;">🏭 独立工厂子账号（100% 物理隔离）</div>
-              <div style="font-size:11px; color:var(--muted); margin-top:2px;">适合商用卖给其他工厂：客户库、邮箱池、产品图册、API 密钥全部物理隔绝，互不可见</div>
-            </div>
-          </label>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>业务员 / 独立空间</th>
+                <th>🛡️ 防撞组</th>
+                <th>挂机状态</th>
+                <th>在线邮箱</th>
+                <th>今日发信 / 上限</th>
+                <th>昨日发信</th>
+                <th>精准买家 (待发)</th>
+                <th>待回 / 总回信</th>
+                <th>主攻国家</th>
+              </tr>
+            </thead>
+            <tbody id="adminMonitorTableBody"></tbody>
+          </table>
         </div>
-
-        <div id="auSharedWsBox" style="display:flex; gap:10px; align-items:center; margin-bottom:10px;">
-          <label class="label" style="margin:0; white-space:nowrap;">加入目标共享空间：</label>
-          <select id="auSharedWsSelect" class="input" style="max-width:300px;"></select>
-        </div>
-        <div id="auIsolatedLabelBox" style="display:none; gap:10px; align-items:center; margin-bottom:10px;">
-          <label class="label" style="margin:0; white-space:nowrap;">新工厂空间名称：</label>
-          <input id="auWorkspaceLabel" class="input" style="max-width:300px;" placeholder="如 永康保温杯厂专属空间" />
-        </div>
-
-        <div style="display:flex; justify-content:flex-end;">
-          <button class="btn btn-primary" onclick="submitCreateSubUser()">立即创建账号</button>
+        <div style="font-size:11.5px; color:var(--muted); margin-top:8px;">
+          💡 说明：业务员登录自己账号时完全看不到本监管总览，也看不到同事任何客户名单、报价与回信；同防撞组内搜客与发信前自动静默拦截撞单域名/邮箱（不泄露来源）。
         </div>
       </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>登录账号</th>
-              <th>备注 / 角色</th>
-              <th>所属数据空间</th>
-              <th>状态</th>
-              <th>最后登录</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="adminUsersTableBody"></tbody>
-        </table>
+      <!-- Tab 2: 子账号与防撞分组管理 -->
+      <div id="adminTabUsers" style="display:none;">
+        <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px;">
+          <div style="font-weight:700; font-size:13px; margin-bottom:10px;">➕ 开通新账号</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:9px; margin-bottom:10px;">
+            <div>
+              <label class="label">登录账号（字母/数字）</label>
+              <input id="auUsername" class="input" placeholder="如 colleague1 或 factoryA" />
+            </div>
+            <div>
+              <label class="label">初始密码（至少6位）</label>
+              <input id="auPassword" type="text" class="input" placeholder="如 Sales@2026" />
+            </div>
+            <div>
+              <label class="label">业务员姓名 / 工厂名称</label>
+              <input id="auDisplayName" class="input" placeholder="如 同事小李 / 永康五金厂" />
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1.5px solid var(--primary); background:#eff6ff; cursor:pointer;">
+              <input type="radio" name="auWsMode" value="isolated" checked onchange="toggleAuWsMode()" style="margin-top:2px;" />
+              <div>
+                <div style="font-weight:600; font-size:12.5px;">🏭 独立数据空间（推荐 · 客户/邮箱 100% 互不可见）</div>
+                <div style="font-size:11px; color:var(--muted); margin-top:2px;">每人独立邮箱池、客户库与回信；填相同「防撞组」即可享隐形防撞单（只避重、零泄密），填不同组即可商用给其他工厂</div>
+              </div>
+            </label>
+            <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1px solid var(--border); background:#fff; cursor:pointer;">
+              <input type="radio" name="auWsMode" value="shared" onchange="toggleAuWsMode()" style="margin-top:2px;" />
+              <div>
+                <div style="font-weight:600; font-size:12.5px;">🤝 共享同一空间（多人共用同一客户库与邮箱）</div>
+                <div style="font-size:11px; color:var(--muted); margin-top:2px;">仅适合双人共同打理同一个客户池与回信处理台（彼此可见全部客户）</div>
+              </div>
+            </label>
+          </div>
+
+          <div id="auIsolatedLabelBox" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div>
+              <label class="label">🛡️ 同公司隐形防撞分组（同组自动避重、绝不泄密；外厂留空或填厂名）</label>
+              <input id="auCompanyGroup" class="input" value="盈顺" placeholder="本公司同事填 盈顺；外厂留空或填外厂名" />
+            </div>
+            <div>
+              <label class="label">独立空间显示名称（选填）</label>
+              <input id="auWorkspaceLabel" class="input" placeholder="如 欧洲区业务空间 / 永康五金厂" />
+            </div>
+          </div>
+          <div id="auSharedWsBox" style="display:none; gap:10px; align-items:center; margin-bottom:10px;">
+            <label class="label" style="margin:0; white-space:nowrap;">加入目标共享空间：</label>
+            <select id="auSharedWsSelect" class="input" style="max-width:300px;"></select>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end;">
+            <button class="btn btn-primary" onclick="submitCreateSubUser()">立即创建账号</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>登录账号</th>
+                <th>备注 / 角色</th>
+                <th>所属数据空间</th>
+                <th>🛡️ 防撞分组</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="adminUsersTableBody"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -651,7 +717,7 @@
           <span id="topAccLabel">在线邮箱：0 个</span>
           <div id="cloudUserBar" style="display:none; align-items:center; gap:8px; padding-left:10px; border-left:1px solid var(--border);">
             <span id="cloudUserBadge" style="font-weight:600; color:var(--text); background:#f1f5f9; padding:3px 9px; border-radius:99px; font-size:11.5px;"></span>
-            <button id="btnAdminUsers" style="display:none; padding:4px 9px; font-size:11.5px;" class="btn btn-secondary" onclick="openAdminUsersModal()">👥 子账号管理</button>
+            <button id="btnAdminUsers" style="display:none; padding:4px 9px; font-size:11.5px;" class="btn btn-secondary" onclick="openAdminUsersModal()">📊 监管 & 子账号</button>
             <button style="padding:4px 8px; font-size:11.5px;" class="btn btn-secondary" onclick="openChangePwdModal()">🔑 改密码</button>
             <button style="padding:4px 8px; font-size:11.5px;" class="btn btn-danger" onclick="doCloudLogout()">退出</button>
           </div>
@@ -3320,16 +3386,87 @@
       }
     }
 
+    let _adminModalTab = 'monitor';
+
     function toggleAuWsMode() {
-      const mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'shared';
+      const mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'isolated';
       document.getElementById('auSharedWsBox').style.display = mode === 'shared' ? 'flex' : 'none';
-      document.getElementById('auIsolatedLabelBox').style.display = mode === 'isolated' ? 'flex' : 'none';
+      document.getElementById('auIsolatedLabelBox').style.display = mode === 'isolated' ? 'grid' : 'none';
+    }
+
+    function switchAdminModalTab(tab) {
+      _adminModalTab = tab;
+      document.getElementById('adminTabMonitor').style.display = tab === 'monitor' ? 'block' : 'none';
+      document.getElementById('adminTabUsers').style.display = tab === 'users' ? 'block' : 'none';
+      document.getElementById('adminTabBtnMonitor').className = tab === 'monitor' ? 'btn btn-primary' : 'btn btn-secondary';
+      document.getElementById('adminTabBtnUsers').className = tab === 'users' ? 'btn btn-primary' : 'btn btn-secondary';
+      refreshAdminModalCurrentTab();
+    }
+
+    async function refreshAdminModalCurrentTab() {
+      if (_adminModalTab === 'monitor') {
+        await loadAdminMonitorStats();
+      } else {
+        await loadAdminUsersList();
+      }
     }
 
     async function openAdminUsersModal() {
       document.getElementById('adminUsersModal').style.display = 'flex';
       toggleAuWsMode();
-      await loadAdminUsersList();
+      const grpInput = document.getElementById('auCompanyGroup');
+      if (grpInput && window._cloudUser && window._cloudUser.company_group) {
+        grpInput.value = window._cloudUser.company_group;
+      }
+      switchAdminModalTab('monitor');
+    }
+
+    async function loadAdminMonitorStats() {
+      try {
+        const res = await apiJson('/api/admin/overview_stats');
+        const s = res.summary || {};
+        document.getElementById('admSumSpaces').textContent = `${s.workspaces_count || 0} / ${s.running_count || 0}`;
+        document.getElementById('admSumAccs').textContent = `在线发信邮箱 ${s.online_accounts || 0} 个`;
+        document.getElementById('admSumSentToday').textContent = `${s.sent_today || 0} / ${s.daily_cap || 0}`;
+        document.getElementById('admSumYdaySent').textContent = `昨日全员已发 ${s.yesterday_sent || 0} 封`;
+        document.getElementById('admSumAB').textContent = `${s.grade_ab || 0}`;
+        document.getElementById('admSumQueued').textContent = `待发队列 ${s.queued_cnt || 0} · 累计发出 ${s.sent_total || 0} 封`;
+        document.getElementById('admSumReplies').textContent = `${s.pending_replies || 0} / ${s.replied_total || 0}`;
+        document.getElementById('admSumBounces').textContent = `累计系统退信 ${s.bounced_total || 0} 封`;
+
+        const tbody = document.getElementById('adminMonitorTableBody');
+        tbody.innerHTML = (res.workspaces || []).map(w => {
+          const memberStr = (w.members || []).map(m => `${m.display_name || m.username} (${m.username})`).join('、');
+          const grpBadge = w.company_group
+            ? `<span style="background:#eff6ff; color:#1d4ed8; padding:2px 7px; border-radius:99px; font-size:11px; font-weight:600;">🛡️ ${escapeHtml(w.company_group)}</span>`
+            : `<span style="color:var(--muted); font-size:11px;">独立不防撞</span>`;
+          const runBadge = w.autopilot_enabled
+            ? `<span style="color:var(--success); font-weight:600;">● 运行中</span>`
+            : `<span style="color:var(--muted);">○ 已暂停</span>`;
+          const countryTxt = (w.top_countries && w.top_countries.length) ? w.top_countries.join('、') : '—';
+          return `
+            <tr>
+              <td>
+                <div style="font-weight:600;">${escapeHtml(w.workspace_label)}</div>
+                <div style="font-size:11px; color:var(--muted);">${escapeHtml(memberStr)}</div>
+              </td>
+              <td>${grpBadge}</td>
+              <td>
+                <div>${runBadge}</div>
+                <div style="font-size:10.5px; color:var(--muted); max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(w.worker_stage || '')}">${escapeHtml(w.worker_stage || '待命')}</div>
+              </td>
+              <td><strong>${w.online_accounts}</strong> 个</td>
+              <td><strong style="color:var(--primary);">${w.sent_today}</strong> / ${w.daily_cap}</td>
+              <td>${w.yesterday_sent} 封</td>
+              <td><strong>${w.grade_ab}</strong> 家 <span style="font-size:11px; color:var(--muted);">(待发 ${w.queued_cnt})</span></td>
+              <td><strong style="color:${w.pending_replies > 0 ? 'var(--danger)' : 'var(--success)'};">${w.pending_replies}</strong> / ${w.replied_total}</td>
+              <td style="font-size:11.5px;">${escapeHtml(countryTxt)}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {
+        showToast('加载监管视图失败: ' + e.message, true);
+      }
     }
 
     async function loadAdminUsersList() {
@@ -3347,21 +3484,25 @@
         tbody.innerHTML = (res.users || []).map(u => {
           const isMe = window._cloudUser && u.username === window._cloudUser.username;
           const sharedTag = (wsCountMap[u.workspace_id] || 1) > 1
-            ? `<span style="color:#2563eb; font-weight:600;">🤝 同公司共享</span>`
+            ? `<span style="color:#2563eb; font-weight:600;">🤝 共享空间</span>`
             : `<span style="color:#059669; font-weight:600;">🏭 独立空间</span>`;
+          const grpTxt = u.company_group
+            ? `<span style="background:#eff6ff; color:#1d4ed8; padding:2px 7px; border-radius:99px; font-size:11px; font-weight:600;">🛡️ ${escapeHtml(u.company_group)}</span>`
+            : `<span style="color:var(--muted); font-size:11px;">无防撞组</span>`;
           const statusTag = u.enabled
             ? `<span style="color:var(--success); font-weight:600;">正常</span>`
             : `<span style="color:var(--danger); font-weight:600;">已停用</span>`;
           return `
             <tr>
               <td><strong>${escapeHtml(u.username)}</strong>${isMe ? ' <span style="font-size:11px; color:var(--primary);">(当前)</span>' : ''}</td>
-              <td>${escapeHtml(u.display_name)} <span style="color:var(--muted); font-size:11px;">(${u.role === 'admin' ? '超管' : '子账号'})</span></td>
-              <td>${sharedTag}<div style="font-size:11px; color:var(--muted);">${escapeHtml(u.workspace_label || u.workspace_id)} [${escapeHtml(u.workspace_id)}]</div></td>
+              <td>${escapeHtml(u.display_name)} <span style="color:var(--muted); font-size:11px;">(${u.role === 'admin' ? '超管' : '业务员/工厂'})</span></td>
+              <td>${sharedTag}<div style="font-size:11px; color:var(--muted);">${escapeHtml(u.workspace_label || u.workspace_id)}</div></td>
+              <td>${grpTxt}</td>
               <td>${statusTag}</td>
-              <td style="font-size:11.5px; color:var(--muted);">${escapeHtml(u.last_login_at || '从未登录')}</td>
               <td>
                 <div style="display:flex; gap:5px; flex-wrap:wrap;">
-                  <button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminResetUserPwd('${escapeHtml(u.username)}')">重置密码</button>
+                  <button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminEditUserGroup('${escapeHtml(u.username)}', '${escapeHtml(u.company_group || '')}')">改防撞组</button>
+                  <button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminResetUserPwd('${escapeHtml(u.username)}')">改密码</button>
                   ${isMe ? '' : `<button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminToggleUser('${escapeHtml(u.username)}')">${u.enabled ? '停用' : '启用'}</button>`}
                   ${isMe ? '' : `<button class="btn btn-danger" style="padding:3px 7px; font-size:11px;" onclick="adminDeleteUser('${escapeHtml(u.username)}')">删除</button>`}
                 </div>
@@ -3374,13 +3515,29 @@
       }
     }
 
+    async function adminEditUserGroup(username, curGroup) {
+      const ng = prompt(`修改账号【${username}】所属空间的同公司防撞分组（留空表示不参与防撞，同组名之间自动隐形防撞单且不泄密）：`, curGroup || '');
+      if (ng === null) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(username)}/group`, {
+          method: 'POST',
+          body: JSON.stringify({ company_group: ng.trim() }),
+        });
+        showToast(`已更新 ${username} 的防撞分组为：${ng.trim() || '无防撞组'}`);
+        loadAdminUsersList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
     async function submitCreateSubUser() {
       const username = (document.getElementById('auUsername').value || '').trim();
       const password = (document.getElementById('auPassword').value || '').trim();
       const display_name = (document.getElementById('auDisplayName').value || '').trim();
-      const workspace_mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'shared';
+      const workspace_mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'isolated';
       const shared_workspace_id = document.getElementById('auSharedWsSelect').value || '';
       const workspace_label = (document.getElementById('auWorkspaceLabel').value || '').trim();
+      const company_group = (document.getElementById('auCompanyGroup').value || '').trim();
       if (!username || !password) return showToast('请填写登录账号和初始密码', true);
       try {
         await apiJson('/api/admin/users', {
@@ -3393,6 +3550,7 @@
             workspace_mode,
             shared_workspace_id,
             workspace_label,
+            company_group,
           }),
         });
         document.getElementById('auUsername').value = '';

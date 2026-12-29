@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from .config import get_db_path, is_cloud_mode
+from .config import get_current_workspace, get_db_path, get_workspace_dir, is_cloud_mode
 from .crypto_store import decrypt_secret, encrypt_secret, is_masked_placeholder, mask_secret
 
 _db_locks_guard = threading.Lock()
@@ -437,6 +437,75 @@ def _normalize_company_key(company_name: str) -> str:
     return s
 
 
+def check_company_peer_collision(domain: str = "", email_addr: str = "") -> Optional[str]:
+    """
+    同公司独立业务员之间的「隐形防撞单保护」：
+    仅在云端多租户模式且属于同一非空 company_group 时生效；
+    后台只静默核对域名/邮箱指纹，命中后仅返回脱敏提示，绝不泄露其他业务员的任何客户名称、回信、邮箱或报价！
+    """
+    if not is_cloud_mode():
+        return None
+    cur_ws = get_current_workspace()
+    if not cur_ws:
+        return None
+    from .auth import list_peer_workspace_ids_in_same_group
+
+    peers = list_peer_workspace_ids_in_same_group(cur_ws)
+    if not peers:
+        return None
+
+    clean_dom = (domain or "").strip().lower()
+    reg_dom = extract_registrable_domain(clean_dom) if clean_dom else ""
+    em = (email_addr or "").strip().lower()
+    _, _, mail_dom = em.partition("@") if "@" in em else ("", "", "")
+    if not reg_dom and not em:
+        return None
+
+    for p_ws in peers:
+        peer_db = get_workspace_dir(p_ws) / "outreach.db"
+        if not peer_db.is_file():
+            continue
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{peer_db}?mode=ro", uri=True, timeout=5.0)
+            if em:
+                hit = conn.execute(
+                    "SELECT 1 FROM leads WHERE lower(email) = ? AND status != 'filtered' LIMIT 1",
+                    (em,),
+                ).fetchone()
+                if hit:
+                    return "公司防撞单保护：该买家邮箱已由本司其他通道建档跟进，为防撞单已自动跳过"
+                hit_m = conn.execute(
+                    "SELECT 1 FROM messages WHERE direction = 'outbound' AND lower(recipient) = ? LIMIT 1",
+                    (em,),
+                ).fetchone()
+                if hit_m:
+                    return "公司防撞单保护：该买家邮箱已由本司其他通道联系过，为防撞单已自动跳过"
+                if mail_dom and mail_dom not in PUBLIC_FREE_MAIL_DOMAINS:
+                    hit_corp = conn.execute(
+                        "SELECT 1 FROM leads WHERE lower(email) LIKE ? AND status != 'filtered' LIMIT 1",
+                        (f"%@{mail_dom}",),
+                    ).fetchone()
+                    if hit_corp:
+                        return "公司防撞单保护：该买家所属企业已由本司其他通道跟进，为防撞单已自动跳过"
+            if reg_dom:
+                hit_d = conn.execute(
+                    "SELECT 1 FROM leads WHERE (lower(domain) = ? OR lower(domain) = ? OR lower(domain) LIKE ?) AND status != 'filtered' LIMIT 1",
+                    (clean_dom, reg_dom, f"%.{reg_dom}"),
+                ).fetchone()
+                if hit_d:
+                    return "公司防撞单保护：该买家官网已由本司其他通道建档跟进，为防撞单已自动跳过"
+        except Exception:
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return None
+
+
 def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_id: int = 0) -> Optional[str]:
     em = (email_addr or "").strip().lower()
     if "@" not in em:
@@ -462,6 +531,9 @@ def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_
             ).fetchone()
             if corp:
                 return f"同集团企业邮箱后缀 @{mail_dom} 已收录于【{corp['company_name']} ({corp['email']})】，自动合并防重"
+    peer_hit = check_company_peer_collision(email_addr=em)
+    if peer_hit:
+        return peer_hit
     return None
 
 
@@ -492,13 +564,15 @@ def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_
             for cr in cand_rows:
                 if _normalize_company_key(cr["company_name"]) == norm_name:
                     return True
+    if clean_dom and check_company_peer_collision(domain=clean_dom):
+        return True
     return False
 
 
 def check_already_contacted_before_send(
     lead_id: int, email_addr: str, domain: str = "", product_id: int = 0
 ) -> Optional[str]:
-    """发信前最后一道防重铁闸：校验该邮箱/同企业域名/历史出站记录是否曾经发过信或已退订拉黑"""
+    """发信前最后一道防重铁闸：校验该邮箱/同企业域名/历史出站记录/同公司防撞组是否曾经发过信或已退订拉黑"""
     em = (email_addr or "").strip().lower()
     reg_dom = extract_registrable_domain(domain)
     _, _, mail_dom = em.partition("@")
@@ -550,4 +624,8 @@ def check_already_contacted_before_send(
             ).fetchone()
             if dom_sent:
                 return f"主域名 {reg_dom} 已联系/拉黑过（{dom_sent['company_name']} [{dom_sent['domain']}]）"
+
+    peer_hit = check_company_peer_collision(domain=domain, email_addr=em)
+    if peer_hit:
+        return peer_hit
     return None

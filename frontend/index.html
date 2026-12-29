@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>盈顺塑料家居 AI 拓客</title>
+  <title>智拓AI — 全球外贸智能拓客系统</title>
+  <link rel="icon" href="/favicon.ico?v=1.7.0" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=1.2.1" />
   <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=1.2.1" />
   <link rel="icon" type="image/png" sizes="256x256" href="/static/icon.png?v=1.2.1" />
@@ -281,7 +282,7 @@
           <span id="pmCatalogBadge" style="font-size:11.5px; color:var(--muted);"></span>
         </div>
         <div style="display:flex; gap:6px; margin-top:8px;">
-          <input id="pmOwnWeb" class="input" placeholder="若有独立站可填网址（如 www.yingsunplastics.com），无官网留空即可" style="padding:6px 10px; font-size:12px;" />
+          <input id="pmOwnWeb" class="input" placeholder="若有独立站可填网址（如 www.yourfactory.com），无官网留空即可" style="padding:6px 10px; font-size:12px;" />
           <button class="btn btn-secondary" style="white-space:nowrap; padding:6px 10px; font-size:12px;" onclick="analyzeMyWebsite()">🌐 读取我方官网</button>
         </div>
       </div>
@@ -294,7 +295,7 @@
           </div>
           <div>
             <label class="label">对外独立英文商号（各业务线物理隔离不关联）</label>
-            <input id="pmBrand" class="input" placeholder="如 Yingsun Plastics 或 Verdant Garden" />
+            <input id="pmBrand" class="input" placeholder="如 Apex Homeware / Bright Hardware" />
           </div>
         </div>
         <div>
@@ -395,7 +396,7 @@
             </div>
             <div>
               <label class="label">收件箱显示全称（留空自动拼接商号）</label>
-              <input id="accName" class="input" placeholder="如 Elena | Yingsun Plastics" />
+              <input id="accName" class="input" placeholder="如 Elena | Apex Factory" />
             </div>
           </div>
           <div id="accSinglePreview" style="font-size:11.5px; color:var(--success); background:var(--success-soft); padding:7px 10px; border-radius:7px;">
@@ -443,14 +444,14 @@
       <div>
         <div class="brand-box">
           <div class="brand-title">
-            <span class="brand-dot"></span>
-            <span>盈顺塑料家居拓客</span>
-            <span id="verBadge" style="font-size:11px; color:var(--muted); font-weight:400;">v1.2.0</span>
+            <img src="/static/icon.png?v=1.7.0" alt="智拓AI" style="width:24px; height:24px; border-radius:6px; object-fit:cover; flex-shrink:0;" />
+            <span style="font-size:16px; letter-spacing:0.3px;">智拓AI</span>
+            <span id="verBadge" style="font-size:11px; color:var(--muted); font-weight:400;">v1.7.0</span>
           </div>
           <div style="display:flex; gap:5px; margin-top:10px;">
             <select id="prodSelect" style="display:none;"></select>
             <button onclick="openProductModal()" class="prod-switcher" style="margin-top:0; width:100%; justify-content:center; gap:6px;">
-              <span>📦 编辑塑料家居图册与卖点</span>
+              <span>📦 编辑产品图册与卖点</span>
             </button>
           </div>
         </div>
@@ -524,7 +525,7 @@
           </div>
 
           <div class="composer-card">
-            <textarea id="taskPromptInput" class="composer-textarea" placeholder="例如：帮我找10家巴西做塑料家居收纳箱、厨房保鲜盒与日用百货批发的进口商，筛掉同行，自动生成葡萄牙语开发信...">帮我找 10 家巴西做塑料家居收纳箱、食品保鲜盒和日用塑料品批发的进口商与大型分销商，筛掉同行，自动生成葡萄牙语开发信</textarea>
+            <textarea id="taskPromptInput" class="composer-textarea" placeholder="例如：帮我找 30 家智利/巴西/德国做我方主营产品的本土进口商与大型批发分销商，筛掉同行，自动生成当地语言开发信...">帮我找 30 家目标国家的本土进口商与大型批发分销商，筛掉同行，自动生成当地语言开发信</textarea>
             <div class="composer-footer">
               <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
                 <span id="currentModeBadge" class="pill pill-blue">当前方式：Google 全球拓客</span>
@@ -2508,7 +2509,7 @@
       if (em.endsWith('@gmail.com')) applyMailProviderPreset('gmail');
       const pName = manualP || derivePersonJs(em);
       const dom = customDomainJs(em);
-      const brand = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.brand_name) || 'Yingsun Plastics';
+      const brand = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.brand_name) || '智拓AI';
       box.innerHTML = `✨ 自动发件人：<strong>${escapeHtml(pName)} | ${escapeHtml(brand)}</strong>` +
         (dom ? ` · 正文落款网址自动同步为：<strong>Web: ${escapeHtml(dom)}</strong>` : '');
     }

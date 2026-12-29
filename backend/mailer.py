@@ -833,7 +833,7 @@ async def send_webhook_notification(
         f"客户邮箱：{customer_email}\n"
         f"收件账号：{via_account}（已自动停止后续群发跟进）\n"
         f"中文译文：{body_cn[:350]}\n"
-        f"👉 请打开 Mac《外贸AI拓客》【客户回信】页面附上产品目录人工回复！"
+        f"👉 请打开《智拓AI》【客户回信】页面附上产品目录人工回复！"
     )
 
     if wtype == "wecom":

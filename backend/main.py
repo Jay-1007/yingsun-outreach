@@ -132,7 +132,7 @@ async def lifespan(app: FastAPI):
     await worker.shutdown()
 
 
-app = FastAPI(title="外贸AI拓客桌面端", lifespan=lifespan)
+app = FastAPI(title="智拓AI — 全球外贸智能拓客系统", lifespan=lifespan)
 
 FRONTEND_DIR = APP_ROOT / "frontend"
 
@@ -731,7 +731,7 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
         diagnosis.append(f"第 1 封直接带来 {reply_from_first} 家意向，5 天后第 2 封自动跟进又额外追回 {reply_from_followup} 家客户。")
 
     return {
-        "product_name": active_prod.get("name") or "塑料家居",
+        "product_name": active_prod.get("name") or "主营产品",
         "days": days,
         "summary": {
             "total_discovered": total_discovered,

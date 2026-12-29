@@ -1,29 +1,28 @@
 {
-  "version": "1.6.11",
+  "version": "1.7.0",
   "platform": "windows-x64",
   "build_date": "2026-12-29",
-  "app_name": "盈顺塑料家居AI拓客",
+  "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "大幅提升人工回复与带图册邮件的海外真实送达率：所有 SMTP 邮件强制补齐标准 RFC 5322 Date 时间头（消除 MISSING_DATE 反垃圾扣分）",
-    "修复部分客户来信无 Message-ID 时将内部去重指纹（fp-/local-）误写入 In-Reply-To/References 导致海外邮箱网关拒收或判垃圾的隐藏 Bug",
-    "带 PDF 图册等附件发信时 SMTP 超时放宽至 90 秒、还原洁净原图册文件名（去除 catalog_p1_ 前缀）、强校验 SMTP 部分拒收字典，并对 ≥8MB 大附件在日志给出压缩提醒"
+    "全新商用品牌正式升级为「智拓AI」（ZhiTuo AI）并上线专属高清深蓝全球拓展 Logo（icon.png / favicon.ico）",
+    "全面完成通用外贸工厂去行业化改造：界面按钮、标题、群推送与 AI 写信风格提示全面通用化，适配任意外贸行业工厂（同时 100% 保留现有客户库、邮箱与产品档案无损继承）"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "11431a7d4d5599615aba57f96ea1d0b9f8e8f431206b84a1ee7d13c51fc487b2",
-    "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
+    "backend/ai_engine.py": "49778f822e913387adc22016a471b2a7279b2db9b8434ef64f5e3b9e6f870b5c",
+    "backend/config.py": "a82ec8c26ecfab57682291627cf9ece1a80effbedb164ffb98c9d0ea80079aa4",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2bc9332967632110f50620d44eff2e833243284bf2ee431e5e82b6ef5100e9ca",
-    "backend/mailer.py": "34ab1e0ae4b4b8365235cbac7f467a00f5157cb0bb4fb6673dee24f16d72ce02",
-    "backend/main.py": "4551ea98c993d4d4714595c0d3e9e91c8f078d9c592df02cb8b1e2d48ec1affe",
+    "backend/mailer.py": "5a6b2664a5cab317a641e693d34bc4f7be26b46426a96a259e2e35dda9382720",
+    "backend/main.py": "72b939303d30779554ead05dac6b0a1e15d5cacac70b6033fbac518123d5e78c",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",
     "backend/worker.py": "b9430e00d22388cbb0420915799e18e3877c4b856414feac88cc63c01ca157b4",
-    "frontend/favicon.ico": "0faff050543b9004ba25b332a996e1791a5a4dc0fef2fe15815d604217465daf",
-    "frontend/icon.png": "2797f080dd7fb5ff25156535410556715fba13e687aa5265fabaa3b449225734",
-    "frontend/index.html": "6518b19aab07b9b2f0661952e3d8a77409f5d3a5ae80994a835c1d82db897a4a"
+    "frontend/favicon.ico": "c7d7ee777631ad2833a46e96f0ed3fc4f078f0854cf72584c7f6734c014eb739",
+    "frontend/icon.png": "c6fd733f19709f0d01df68821942006e954e949d82738d0e3c94a5fd462810a4",
+    "frontend/index.html": "946619996df95992ed77e79f906b867442b3cf4f205890dca5b3fdc76124bdf2"
   }
 }

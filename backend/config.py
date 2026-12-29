@@ -64,7 +64,7 @@ def get_local_version_info() -> dict:
             return json.loads(ver_file.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return {"version": "1.2.3", "app_name": "盈顺塑料家居AI拓客", "changelog": []}
+    return {"version": "1.7.0", "app_name": "智拓AI", "changelog": []}
 
 
 COUNTRY_PROFILES = {

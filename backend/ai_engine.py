@@ -609,44 +609,44 @@ OUTREACH_STYLE_VARIANTS: List[Dict[str, str]] = [
             "阿语 `استفسار لقسم المشتريات — صناديق التخزين`、英语 `Purchasing contact — storage boxes & bins`。"
         ),
         "body_hint": (
-            "开场风格 A：先随和打招呼并自然提及在贵司网站上看到了某类具体收纳/家居用品，紧接着第1~2句自然亮明"
-            "「我是中国源头工厂 Yingsun Plastics 的 {SENDER_NAME}，我们厂直接生产塑料收纳箱、食品密封保鲜盒和塑料垃圾桶」，再低门槛询问采购联系或能否发目录。"
+            "开场风格 A：先随和打招呼并自然提及在贵司网站上看到了对方在卖的相关品类，紧接着第1~2句自然亮明"
+            "「我是中国源头工厂（我方对外商号）的 {SENDER_NAME}，我们厂直接生产【2~3个最贴合对方的我方具体主打产品】」，再低门槛询问采购联系或能否发目录。"
         ),
     },
     {
         "id": "product_direct",
         "title_hint": (
             "采用【具体产品直入合作风】：标题直接写对方在卖的 1~2 个具体品类词 + 目录/合作，干净利落不带公司推销词，"
-            "例如波兰语 `Kosze na śmieci i organizery — katalog`、葡语 `Caixas organizadoras e potes — catálogo`、"
-            "阿语 `صناديق تخزين وحافظات طعام — كتالوج`、英语 `Storage containers & waste bins — catalog`。"
+            "例如波兰语 `Kosze i pojemniki — katalog`、葡语 `Caixas organizadoras e potes — catálogo`、"
+            "阿语 `صناديق تخزين وحافظات طعام — كتالوج`、英语 `Product catalog & wholesale inquiry`。"
         ),
         "body_hint": (
-            "开场风格 B：第一句干脆实在地自我介绍「我是中国源头工厂 Yingsun Plastics 的 {SENDER_NAME}，专门做塑料收纳箱、食品保鲜盒和塑料垃圾桶」，"
-            "第二句聊到贵司同类产品并顺嘴提一句套叠装柜/混装发海运能帮买方省柜容运费，第三句客气问是否方便发目录和厂价单对比。"
+            "开场风格 B：第一句干脆实在地自我介绍「我是中国源头工厂（我方对外商号）的 {SENDER_NAME}，专门生产【2~3个最贴合对方的我方具体主打产品】」，"
+            "第二句聊到贵司同类产品并顺嘴提一句我方工厂直供的核心供应链/装柜/定制优势，第三句客气问是否方便发目录和厂价单对比。"
         ),
     },
     {
         "id": "quick_question",
         "title_hint": (
             "采用【轻巧短问询风】：标题极简自然（3~6个当地词），带对方简短公司名或具体品类词，"
-            "例如波兰语 `Krótkie pytanie — pojemniki i kosze`、葡语 `Consulta rápida — utilidades plásticas`、"
-            "阿语 `سؤال سريع — صناديق تخزين بلاستيك`、英语 `Quick question — storage boxes`。"
+            "例如波兰语 `Krótkie pytanie — dział zakupów`、葡语 `Consulta rápida — compras`、"
+            "阿语 `سؤال سريع لقسم المشتريات`、英语 `Quick question — purchasing`。"
         ),
         "body_hint": (
-            "开场风格 C：极简三句话真人聊天口吻，开头轻快问好后用一句话亮明身份（中国源头工厂 Yingsun Plastics，主产塑料收纳箱、密封保鲜盒与塑料垃圾桶），"
-            "说明看到贵司有做同类家居百货想发份最新目录给采购看下，最后礼貌询问采购同事联系或请对方顺手转交。"
+            "开场风格 C：极简三句话真人聊天口吻，开头轻快问好后用一句话亮明身份（中国源头工厂 + 我方对外商号，主产【2~3个我方核心具体产品】），"
+            "说明看到贵司有做同类业务想发份最新目录给采购看下，最后礼貌询问采购同事联系或请对方顺手转交。"
         ),
     },
     {
         "id": "backup_supplier",
         "title_hint": (
             "采用【供应链品类对比风】：标题围绕具体产品供货/采购沟通，绝不写「中国工厂」，"
-            "例如波兰语 `Współpraca — pojemniki i organizery`、葡语 `Fornecimento de utilidades plásticas`、"
-            "阿语 `توريد أدوات منزلية بلاستيكية — للمشتريات`、英语 `Plastic household & storage — supply`。"
+            "例如波兰语 `Współpraca — dział zakupów`、葡语 `Fornecimento direto — catálogo`、"
+            "阿语 `توريد مباشر — لقسم المشتريات`、英语 `Supply inquiry — purchasing`。"
         ),
         "body_hint": (
-            "开场风格 D：站在帮买家多留一个靠谱备选厂家的角度切入，前两句明确交代我们是中国源头工厂 Yingsun Plastics，直接生产塑料收纳箱、密封保鲜盒和垃圾桶，"
-            "支持混装整柜和按当地市场习惯定制贴牌，最后客气询问能否发份 PDF 图册留着比价参考。"
+            "开场风格 D：站在帮买家多留一个靠谱备选厂家的角度切入，前两句明确交代我们是中国源头工厂（我方对外商号），直接生产【2~3个我方核心具体产品】，"
+            "支持结合我方核心卖点供货及按当地市场习惯定制贴牌，最后客气询问能否发份 PDF 图册留着比价参考。"
         ),
     },
 ]
@@ -954,7 +954,7 @@ async def analyze_incoming_reply(
     sender_person_name: str = "Jay",
     sender_email: str = "",
 ) -> Dict[str, Any]:
-    brand = product.get("brand_name") or product.get("name") or "Yingsun Plastics"
+    brand = product.get("brand_name") or product.get("name") or "China Direct Factory"
     orig_lead_email = (lead.get("email") or "").strip().lower()
     fresh_reply_only = _strip_quoted_reply_thread(reply_text)
     prompt = f"""你是一位拥有 15 年外贸 B2B 跟单转化经验的专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {brand}）预拟最精准的新邮件标题与地道商务正文草稿。
@@ -1045,7 +1045,7 @@ async def generate_referral_buyer_pitch(
     针对客户转介绍提供的新采购邮箱，专项生成面向『新采购决策人』的新邮件标题、地道外语正文与中文对照翻译
     （自然引用原同事转介背书 + 中国源头工厂直推产品目录与 FOB 阶梯报价，告别写给旧业务的错位话术！）
     """
-    brand = product.get("brand_name") or product.get("name") or "Yingsun Plastics"
+    brand = product.get("brand_name") or product.get("name") or "China Direct Factory"
     target_lang = (lead.get("language") or "").strip() or "客户来信所用商务语言"
     prompt = f"""你是一位拥有 15 年实战经验的外贸 B2B 采购开发专家。
 刚才客户公司（{lead.get('company_name')}，{lead.get('country')}）的前台/业务同事（{referrer_email or lead.get('email')}）回信把我们**转介绍**给了真正负责采购的同事！
@@ -1073,7 +1073,7 @@ async def generate_referral_buyer_pitch(
    - 简明点出采购最关心的 2 个实在优势：工厂直供厂价、可套叠装柜大幅省海运费、支持混装整柜与按贵司渠道 OEM 定制；
    - 低门槛收尾：方便先看下目录里有没有贴合贵司今年采购计划的款式，告诉我感兴趣型号我立刻给您算对应 FOB 阶梯价和装箱数。
 4. **标题要求**：
-   - 生成一条全新的高打开率自然商务标题（3~8 词，**绝不带 `Re:`**，绝不写「中国工厂 —」推销前缀），例如「同事引荐 — 塑料家居目录」或「[客户公司简称] 采购部 — 收纳箱与保鲜盒目录」。
+   - 生成一条全新的高打开率自然商务标题（3~8 词，**绝不带 `Re:`**，绝不写「中国工厂 —」推销前缀），例如「同事引荐 — 最新产品目录」或「[客户公司简称] 采购部 — 产品目录与报价」。
 5. **语言选择**：
    - 智能适配：如果原转介绍来信是英文，或新采购邮箱/姓名明显属于外籍英文办公，用简洁地道**英语**；否则用客户所在国地道商务母语（参考：{target_lang}）。
 6. **落款铁律**：末尾落款必须严格签 `{sender_person_name} | {brand}`（并附简洁职务/WhatsApp 若产品档案有）。

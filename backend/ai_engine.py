@@ -8,23 +8,35 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from .config import COUNTRY_PROFILES
+from .config import COUNTRY_PROFILES, get_data_dir
 from .database import add_log, get_setting, update_settings
 from .net_helper import format_net_exception, smart_http_request
 from .scraper import scrape_company_website
 
-_rate_lock = asyncio.Lock()
-_last_call_ts: float = 0.0
-_quota_exhausted_models: Dict[str, str] = {}
-_fatal_billing_block_until: float = 0.0
-_fatal_billing_reason: str = ""
+_rate_locks: Dict[str, asyncio.Lock] = {}
+_last_call_ts_map: Dict[str, float] = {}
+_quota_exhausted_models_map: Dict[str, Dict[str, str]] = {}
+_fatal_billing_block_until_map: Dict[str, float] = {}
+_fatal_billing_reason_map: Dict[str, str] = {}
+
+
+def _ws_key() -> str:
+    return str(get_data_dir())
+
+
+def _get_rate_lock(ws_k: str) -> asyncio.Lock:
+    lk = _rate_locks.get(ws_k)
+    if lk is None:
+        lk = asyncio.Lock()
+        _rate_locks[ws_k] = lk
+    return lk
 
 
 def reset_billing_circuit_breaker() -> None:
-    """用户充值或重新保存密钥/重启自动运行后，立即解除 402/401/403 账单熔断状态"""
-    global _fatal_billing_block_until, _fatal_billing_reason
-    _fatal_billing_block_until = 0.0
-    _fatal_billing_reason = ""
+    """用户充值或重新保存密钥/重启自动运行后，立即解除当前工作空间的 402/401/403 账单熔断状态"""
+    ws_k = _ws_key()
+    _fatal_billing_block_until_map[ws_k] = 0.0
+    _fatal_billing_reason_map[ws_k] = ""
 
 EXTRA_COUNTRY_PROFILES: Dict[str, Dict[str, Any]] = {
     "土耳其": {"gl": "tr", "hl": "tr", "lang": "土耳其语 (Türkçe)", "tz_offset": 3, "domain_hint": ".tr"},
@@ -274,9 +286,12 @@ async def call_gemini_parts_json(
     支持纯文本及多模态（PDF 产品图册 / 产品图片 inlineData）的 Gemini JSON 调用器，
     内置严格 13 秒防限速（人工实时交互可通过 skip_rate_limit 秒级直出）、thinkingLevel 成本控制与备用切换。
     """
-    global _last_call_ts, _fatal_billing_block_until, _fatal_billing_reason
-    if time.monotonic() < _fatal_billing_block_until:
-        raise RuntimeError(_fatal_billing_reason or "Gemini API 处于账单/密钥熔断保护期，请检查 Google AI Studio 账单或密钥后保存设置恢复")
+    ws_k = _ws_key()
+    if time.monotonic() < _fatal_billing_block_until_map.get(ws_k, 0.0):
+        raise RuntimeError(
+            _fatal_billing_reason_map.get(ws_k)
+            or "Gemini API 处于账单/密钥熔断保护期，请检查 Google AI Studio 账单或密钥后保存设置恢复"
+        )
 
     api_key = get_setting("gemini_api_key", "").strip()
     if not api_key:
@@ -294,8 +309,9 @@ async def call_gemini_parts_json(
         min_interval = 13.0
 
     today = time.strftime("%Y-%m-%d")
+    ws_quota = _quota_exhausted_models_map.setdefault(ws_k, {})
     # 严格锁定用户指定的主用模型：遇谷歌 503 繁忙 / 限速 / 网络超时时耐心等待后原地重试，绝不降级切换 3.8-flash！
-    if _quota_exhausted_models.get(primary) == today:
+    if ws_quota.get(primary) == today:
         raise RuntimeError(f"{primary} 今日免费额度已用完，已按设定锁定不切换备用模型，明天自动恢复")
     candidate_chain = [primary]
 
@@ -317,7 +333,6 @@ async def call_gemini_parts_json(
         }
 
     async def _run_chain() -> Dict[str, Any]:
-        global _last_call_ts, _fatal_billing_block_until, _fatal_billing_reason
         errors: List[str] = []
         max_attempts = 3 if skip_rate_limit else 5
         busy_waits = (3.0, 5.0, 8.0) if skip_rate_limit else (10.0, 20.0, 35.0, 45.0, 60.0)
@@ -329,7 +344,7 @@ async def call_gemini_parts_json(
             # 临时错误（谷歌服务繁忙 503 / 每分钟限速 429 / 网络瞬时超时）在主模型上阶梯等待重试，绝不切 3.8-flash！
             for attempt in range(max_attempts):
                 if not skip_rate_limit:
-                    elapsed = time.monotonic() - _last_call_ts
+                    elapsed = time.monotonic() - _last_call_ts_map.get(ws_k, 0.0)
                     if elapsed < min_interval:
                         await asyncio.sleep(min_interval - elapsed)
                 req_payload = _build_payload(model_name, allow_thinking=use_thinking, level_override=cur_level)
@@ -348,10 +363,10 @@ async def call_gemini_parts_json(
                         ),
                     )
                     if not skip_rate_limit:
-                        _last_call_ts = time.monotonic()
+                        _last_call_ts_map[ws_k] = time.monotonic()
                 except Exception as exc:
                     if not skip_rate_limit:
-                        _last_call_ts = time.monotonic()
+                        _last_call_ts_map[ws_k] = time.monotonic()
                     errors.append(f"{model_name} 网络超时/中断: {format_net_exception(exc)}")
                     wait_s = 2.0 if skip_rate_limit else min(45.0, 10.0 * (attempt + 1))
                     if attempt + 1 < max_attempts:
@@ -384,7 +399,7 @@ async def call_gemini_parts_json(
 
                 if resp.status_code == 429:
                     if "PerDay" in body or "per day" in body.lower() or "daily" in body.lower():
-                        _quota_exhausted_models[model_name] = today
+                        ws_quota[model_name] = today
                         errors.append(f"{model_name} 今日免费额度已用完")
                         add_log("AI引擎", f"{model_name} 今日免费额度已用完，已按设定暂停等待明天恢复（不切换 3.8-flash）", "warn")
                         break
@@ -415,8 +430,9 @@ async def call_gemini_parts_json(
                         if resp.status_code == 402
                         else f"API Key 无效或权限受限 (HTTP {resp.status_code})"
                     )
-                    _fatal_billing_block_until = time.monotonic() + 1800.0
-                    _fatal_billing_reason = f"{model_name} {msg_cn}，已自动熔断暂停后台任务以防无效刷接口"
+                    reason_str = f"{model_name} {msg_cn}，已自动熔断暂停后台任务以防无效刷接口"
+                    _fatal_billing_block_until_map[ws_k] = time.monotonic() + 1800.0
+                    _fatal_billing_reason_map[ws_k] = reason_str
                     if not skip_rate_limit:
                         update_settings({"autopilot_enabled": "0"})
                         add_log(
@@ -424,7 +440,7 @@ async def call_gemini_parts_json(
                             f"{model_name} 返回 {msg_cn}！已自动暂停后台运行防止继续刷接口，请检查 Google AI Studio 结算/余额后再点保存或开启运行",
                             "warn",
                         )
-                    raise RuntimeError(_fatal_billing_reason)
+                    raise RuntimeError(reason_str)
 
                 # 400 等：请求参数问题，重试无意义
                 raise RuntimeError(f"{model_name} 调用失败 HTTP {resp.status_code}: {body[:200]}")
@@ -433,7 +449,7 @@ async def call_gemini_parts_json(
 
     if skip_rate_limit:
         return await _run_chain()
-    async with _rate_lock:
+    async with _get_rate_lock(ws_k):
         return await _run_chain()
 
 

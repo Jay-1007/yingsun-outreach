@@ -1,10 +1,55 @@
 import json
 import os
+import re
 import shutil
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Optional
 
 APP_ROOT = Path(__file__).resolve().parent.parent
+
+
+def is_cloud_mode() -> bool:
+    return os.environ.get("ZHITUO_CLOUD_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_cloud_root() -> Path:
+    raw = os.environ.get("ZHITUO_CLOUD_ROOT", "").strip()
+    p = Path(raw) if raw else (APP_ROOT / "cloud_data")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def sanitize_workspace_id(ws_id: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", (ws_id or "").strip()).strip("_")
+    return clean[:64] or "default"
+
+
+_current_workspace_var: ContextVar[Optional[str]] = ContextVar("zhituo_workspace", default=None)
+
+
+def get_current_workspace() -> Optional[str]:
+    return _current_workspace_var.get()
+
+
+def set_current_workspace(ws_id: Optional[str]):
+    val = sanitize_workspace_id(ws_id) if ws_id else None
+    return _current_workspace_var.set(val)
+
+
+def reset_current_workspace(token) -> None:
+    _current_workspace_var.reset(token)
+
+
+@contextmanager
+def workspace_context(ws_id: Optional[str]):
+    tok = set_current_workspace(ws_id)
+    try:
+        yield
+    finally:
+        reset_current_workspace(tok)
 
 
 def _resolve_windows_data_dir() -> Path:
@@ -30,7 +75,7 @@ def _resolve_windows_data_dir() -> Path:
         old_db = legacy_dir / "outreach.db"
         if not new_db.exists() and old_db.exists():
             try:
-                for item_name in ("outreach.db", "uploads", "exports", "attachments"):
+                for item_name in ("outreach.db", "uploads", "exports", "attachments", ".master.key"):
                     src = legacy_dir / item_name
                     dst = target_dir / item_name
                     if src.is_file():
@@ -43,7 +88,9 @@ def _resolve_windows_data_dir() -> Path:
     return target_dir
 
 
-if sys.platform == "win32":
+if is_cloud_mode():
+    DATA_DIR = get_cloud_root() / "workspaces" / "default"
+elif sys.platform == "win32":
     DATA_DIR = _resolve_windows_data_dir()
 else:
     DATA_DIR = Path(os.environ.get("YINGSUN_DATA_DIR") or (Path.home() / ".yingsun_plastics_outreach_dev"))
@@ -55,6 +102,42 @@ DB_PATH = DATA_DIR / "outreach.db"
 
 for _d in (DATA_DIR, ATTACHMENTS_DIR, EXPORTS_DIR, UPLOADS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
+
+
+def get_workspace_dir(ws_id: Optional[str] = None) -> Path:
+    if is_cloud_mode():
+        wid = sanitize_workspace_id(ws_id or get_current_workspace() or "default")
+        base = get_cloud_root() / "workspaces" / wid
+        for sub in (base, base / "attachments", base / "exports", base / "uploads"):
+            sub.mkdir(parents=True, exist_ok=True)
+        return base
+    return DATA_DIR
+
+
+def get_data_dir() -> Path:
+    return get_workspace_dir()
+
+
+def get_db_path() -> Path:
+    return get_data_dir() / "outreach.db"
+
+
+def get_attachments_dir() -> Path:
+    d = get_data_dir() / "attachments"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_exports_dir() -> Path:
+    d = get_data_dir() / "exports"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_uploads_dir() -> Path:
+    d = get_data_dir() / "uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def get_local_version_info() -> dict:

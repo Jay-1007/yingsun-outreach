@@ -6,11 +6,21 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from .config import DB_PATH
+from .config import get_db_path, is_cloud_mode
 from .crypto_store import decrypt_secret, encrypt_secret, is_masked_placeholder, mask_secret
 
-_db_lock = threading.RLock()
+_db_locks_guard = threading.Lock()
+_db_locks: Dict[str, threading.RLock] = {}
 SECRET_SETTING_KEYS = {"gemini_api_key", "serper_api_key"}
+
+
+def _get_db_lock(db_path_str: str) -> threading.RLock:
+    with _db_locks_guard:
+        lk = _db_locks.get(db_path_str)
+        if lk is None:
+            lk = threading.RLock()
+            _db_locks[db_path_str] = lk
+        return lk
 
 
 def now_str() -> str:
@@ -23,8 +33,11 @@ def today_str() -> str:
 
 @contextmanager
 def get_conn():
-    with _db_lock:
-        conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
+    db_file = get_db_path()
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    db_str = str(db_file)
+    with _get_db_lock(db_str):
+        conn = sqlite3.connect(db_str, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
@@ -215,17 +228,17 @@ def init_db() -> None:
             """
         )
 
-        # 全空白洁净设置（不携带 Mac 端的任何密钥）
+        # 全空白洁净设置（云端默认直连 Google 与 gemini-4-helium）
         default_settings = {
             "gemini_api_key": "",
-            "gemini_proxy": "",
-            "primary_model": "gemini-4-hydrogen",
+            "gemini_proxy": "direct" if is_cloud_mode() else "",
+            "primary_model": "gemini-4-helium" if is_cloud_mode() else "gemini-4-hydrogen",
             "fallback_model": "gemini-3.8-flash",
-            "ai_interval_seconds": "13",
+            "ai_interval_seconds": "4" if is_cloud_mode() else "13",
             "serper_api_key": "",
             "autopilot_enabled": "0",
             "auto_send_b_grade": "1",
-            "prevent_sleep": "1",
+            "prevent_sleep": "0" if is_cloud_mode() else "1",
             "respect_timezone": "1",
             "webhook_type": "feishu",
             "webhook_url": "",
@@ -258,43 +271,70 @@ def init_db() -> None:
                     (encrypt_secret(ar["app_password"]), ar["id"]),
                 )
 
-        # Windows 专版：仅预置【塑料家居 (Yingsun Plastics)】唯一主营专线！
         cnt = conn.execute("SELECT COUNT(*) AS c FROM products").fetchone()["c"]
         if cnt == 0:
-            yingsun_points = (
-                "1. 主营全系列塑料家居用品：带轮收纳箱/透明直角收纳箱、食品级密封PP保鲜盒/沥水保鲜盒、家用与商用塑料垃圾桶、塑料盆桶、收纳篮、医药箱及橱柜整理器皿；\n"
-                "2. 全新食品级环保 PP/PET 原料，模具规格齐全支持颜色与贴牌 OEM 定制，套叠式紧凑装箱设计大幅节省海运整柜体积成本；\n"
-                "3. 备有最新塑料家居全系产品 PDF 目录与 FOB 批发阶梯报价单。"
-            )
-            yingsun_sig = (
-                "{SENDER_NAME} | {SENDER_TITLE}\n"
-                "Yingsun Plastics (Linyi Yingshun Household & Storage)\n"
-                "Web: yingsunplastics.com | WhatsApp: +86-17662927667"
-            )
-            conn.execute(
-                """
-                INSERT INTO products (
-                    name, brand_name, own_website, contact_whatsapp, category_en,
-                    selling_points, target_countries, hook_strategy, sender_signature,
-                    exclude_keywords, followup_days, max_followups, is_active, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    "塑料家居",
-                    "Yingsun Plastics",
-                    "www.yingsunplastics.com",
-                    "+86-17662927667",
-                    "Plastic Storage Boxes, Food Storage Containers, Plastic Trash Cans, Household Organizers, Basins & Baskets",
-                    yingsun_points,
-                    json.dumps(["巴西", "墨西哥", "智利", "德国", "波兰", "美国"], ensure_ascii=False),
-                    "纯文本短邮件：采购/老板邮箱直推收纳与保鲜盒优势并询问是否发送最新PDF目录与报价；销售/同事邮箱采用3句话礼貌请求引荐采购负责人。",
-                    yingsun_sig,
-                    "alibaba,aliexpress,amazon,temu,yiwu,taizhou,ningbo,linyi,china,+86",
-                    5,
-                    1,
-                    now_str(),
-                ),
-            )
+            if is_cloud_mode():
+                # 云端多租户新工作空间默认采用通用全行业空白模板，客户上传产品图册或填官网后自动提取卖点
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                        name, brand_name, own_website, contact_whatsapp, category_en,
+                        selling_points, target_countries, hook_strategy, sender_signature,
+                        exclude_keywords, followup_days, max_followups, is_active, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        "主营外贸产品",
+                        "Your Company Name",
+                        "",
+                        "",
+                        "",
+                        "请点击左上角【编辑产品图册与卖点】，上传您的产品 PDF 图册或填入官网网址，AI 将自动提炼核心卖点与海外品类词。",
+                        json.dumps(["美国", "德国", "波兰", "巴西", "墨西哥", "英国"], ensure_ascii=False),
+                        "纯文本短邮件：采购/老板邮箱直推源头工厂核心优势并询问是否发送最新产品目录；销售/同事邮箱采用3句话礼貌请求引荐采购负责人。",
+                        "{SENDER_NAME} | {SENDER_TITLE}\nYour Company Name",
+                        "alibaba,aliexpress,amazon,temu,yiwu,china,+86",
+                        5,
+                        1,
+                        now_str(),
+                    ),
+                )
+            else:
+                # Windows 专版：仅预置【塑料家居 (Yingsun Plastics)】唯一主营专线！
+                yingsun_points = (
+                    "1. 主营全系列塑料家居用品：带轮收纳箱/透明直角收纳箱、食品级密封PP保鲜盒/沥水保鲜盒、家用与商用塑料垃圾桶、塑料盆桶、收纳篮、医药箱及橱柜整理器皿；\n"
+                    "2. 全新食品级环保 PP/PET 原料，模具规格齐全支持颜色与贴牌 OEM 定制，套叠式紧凑装箱设计大幅节省海运整柜体积成本；\n"
+                    "3. 备有最新塑料家居全系产品 PDF 目录与 FOB 批发阶梯报价单。"
+                )
+                yingsun_sig = (
+                    "{SENDER_NAME} | {SENDER_TITLE}\n"
+                    "Yingsun Plastics (Linyi Yingshun Household & Storage)\n"
+                    "Web: yingsunplastics.com | WhatsApp: +86-17662927667"
+                )
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                        name, brand_name, own_website, contact_whatsapp, category_en,
+                        selling_points, target_countries, hook_strategy, sender_signature,
+                        exclude_keywords, followup_days, max_followups, is_active, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        "塑料家居",
+                        "Yingsun Plastics",
+                        "www.yingsunplastics.com",
+                        "+86-17662927667",
+                        "Plastic Storage Boxes, Food Storage Containers, Plastic Trash Cans, Household Organizers, Basins & Baskets",
+                        yingsun_points,
+                        json.dumps(["巴西", "墨西哥", "智利", "德国", "波兰", "美国"], ensure_ascii=False),
+                        "纯文本短邮件：采购/老板邮箱直推收纳与保鲜盒优势并询问是否发送最新PDF目录与报价；销售/同事邮箱采用3句话礼貌请求引荐采购负责人。",
+                        yingsun_sig,
+                        "alibaba,aliexpress,amazon,temu,yiwu,taizhou,ningbo,linyi,china,+86",
+                        5,
+                        1,
+                        now_str(),
+                    ),
+                )
 
 
 def get_setting(key: str, default: str = "") -> str:

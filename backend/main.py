@@ -4,19 +4,21 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from .ai_engine import (
     analyze_own_website,
@@ -29,7 +31,35 @@ from .ai_engine import (
     translate_chinese_to_customer_lang,
     translate_foreign_to_chinese,
 )
-from .config import APP_ROOT, ATTACHMENTS_DIR, DATA_DIR, EXPORTS_DIR, UPLOADS_DIR, get_local_version_info
+from .auth import (
+    COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    admin_delete_user,
+    admin_reset_password,
+    admin_toggle_user,
+    authenticate_user,
+    change_own_password,
+    check_rate_limit,
+    clear_login_failures,
+    create_session_token,
+    create_user,
+    init_auth_db,
+    list_active_workspace_ids,
+    list_users,
+    record_login_failure,
+    verify_session_token,
+)
+from .config import (
+    APP_ROOT,
+    get_attachments_dir,
+    get_current_workspace,
+    get_data_dir,
+    get_exports_dir,
+    get_local_version_info,
+    get_uploads_dir,
+    is_cloud_mode,
+    workspace_context,
+)
 from .crypto_store import encrypt_secret, is_masked_placeholder
 from .customs import parse_customs_file
 from .database import (
@@ -58,6 +88,7 @@ from .mailer import (
     send_webhook_notification,
     verify_mail_account,
 )
+from .migration import create_export_bundle_zip, import_bundle_merge, import_bundle_replace
 from .net_helper import diagnose_gemini_connection, reset_cached_route
 from .scraper import get_invalid_email_reason
 from .updater import apply_online_update, check_for_updates
@@ -90,7 +121,7 @@ def _touch_ui_heartbeat() -> None:
 
 def _trigger_graceful_desktop_exit() -> None:
     try:
-        (DATA_DIR / ".graceful_exit").write_text("1", encoding="utf-8")
+        (get_data_dir() / ".graceful_exit").write_text("1", encoding="utf-8")
     except Exception:
         pass
     os._exit(0)
@@ -99,7 +130,7 @@ def _trigger_graceful_desktop_exit() -> None:
 async def _desktop_watchdog_loop() -> None:
     """在旧版独立浏览器窗口模式下监控前端存活；若由新版原生 WebView2 客户端 (YINGSUN_NATIVE_PARENT=1) 直接托管则无需心跳自杀"""
     global _last_ui_ping_ts
-    if sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR"):
+    if is_cloud_mode() or sys.platform != "win32" or not os.environ.get("YINGSUN_DATA_DIR"):
         return
     if os.environ.get("YINGSUN_NATIVE_PARENT") == "1":
         return
@@ -123,8 +154,15 @@ async def _desktop_watchdog_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    reset_daily_counters_if_needed()
+    if is_cloud_mode():
+        init_auth_db()
+        for ws_id in list_active_workspace_ids():
+            with workspace_context(ws_id):
+                init_db()
+                reset_daily_counters_if_needed()
+    else:
+        init_db()
+        reset_daily_counters_if_needed()
     worker.start()
     wd_task = asyncio.create_task(_desktop_watchdog_loop())
     yield
@@ -136,14 +174,56 @@ app = FastAPI(title="智拓AI — 全球外贸智能拓客系统", lifespan=life
 
 FRONTEND_DIR = APP_ROOT / "frontend"
 
-_lead_send_locks: Dict[int, asyncio.Lock] = {}
+_PUBLIC_API_PATHS = {"/api/auth/me", "/api/auth/login", "/api/auth/logout", "/api/ping"}
+
+
+def _extract_request_token(request: Request) -> str:
+    tok = request.cookies.get(COOKIE_NAME) or ""
+    if tok:
+        return tok
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return ""
+
+
+def _client_ip_of(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return request.client.host if request.client else "unknown"
+
+
+@app.middleware("http")
+async def cloud_auth_and_workspace_middleware(request: Request, call_next):
+    if not is_cloud_mode():
+        return await call_next(request)
+
+    path = request.url.path
+    if not path.startswith("/api/") or path in _PUBLIC_API_PATHS:
+        return await call_next(request)
+
+    user = verify_session_token(_extract_request_token(request))
+    if not user:
+        return JSONResponse({"detail": "登录已失效，请重新登录智拓AI账号"}, status_code=401)
+    if path.startswith("/api/admin/") and user.get("role") != "admin":
+        return JSONResponse({"detail": "仅超级管理员有权管理账号"}, status_code=403)
+
+    request.state.user = user
+    with workspace_context(user["workspace_id"]):
+        init_db()
+        return await call_next(request)
+
+
+_lead_send_locks: Dict[Tuple[str, int], asyncio.Lock] = {}
 
 
 def _get_lead_lock(lead_id: int) -> asyncio.Lock:
-    lock = _lead_send_locks.get(lead_id)
+    key = (get_current_workspace() or "__desktop__", int(lead_id))
+    lock = _lead_send_locks.get(key)
     if lock is None:
         lock = asyncio.Lock()
-        _lead_send_locks[lead_id] = lock
+        _lead_send_locks[key] = lock
     return lock
 
 
@@ -244,6 +324,237 @@ class GeminiTestReq(BaseModel):
 
 class MarkHandledReq(BaseModel):
     handled: bool = True
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordReq(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class AdminCreateUserReq(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    role: str = "user"
+    workspace_mode: str = "isolated"  # isolated=独立工厂空间 / shared=同公司协同共享空间
+    shared_workspace_id: str = ""
+    workspace_label: str = ""
+
+
+class AdminResetPasswordReq(BaseModel):
+    new_password: str
+
+
+# ==================== 0. 云端账号认证、子账号管理与一键数据迁移 ====================
+
+@app.get("/api/auth/me")
+async def api_auth_me(request: Request):
+    ver = get_local_version_info()
+    if not is_cloud_mode():
+        return {
+            "cloud_mode": False,
+            "authenticated": True,
+            "user": None,
+            "app_name": ver.get("app_name", "智拓AI"),
+            "version": ver.get("version", "1.7.2"),
+        }
+    user = verify_session_token(_extract_request_token(request))
+    return {
+        "cloud_mode": True,
+        "authenticated": bool(user),
+        "user": user,
+        "app_name": ver.get("app_name", "智拓AI"),
+        "version": ver.get("version", "1.7.2"),
+    }
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(req: LoginReq, request: Request, response: Response):
+    if not is_cloud_mode():
+        return {"ok": True, "cloud_mode": False}
+    ip = _client_ip_of(request)
+    rl_err = check_rate_limit(ip)
+    if rl_err:
+        raise HTTPException(429, rl_err)
+    try:
+        user = authenticate_user(req.username, req.password)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc))
+    if not user:
+        record_login_failure(ip)
+        raise HTTPException(401, "账号或密码错误")
+
+    clear_login_failures(ip)
+    with workspace_context(user["workspace_id"]):
+        init_db()
+    token = create_session_token(user)
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
+    )
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+async def api_auth_logout(response: Response):
+    response.delete_cookie(key=COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/change_password")
+async def api_auth_change_password(req: ChangePasswordReq, request: Request, response: Response):
+    if not is_cloud_mode():
+        raise HTTPException(400, "当前为单机桌面模式，无需修改云端登录密码")
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(401, "请先登录")
+    try:
+        change_own_password(user["username"], req.old_password, req.new_password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    # 刷新最新 token_version 签发新 Cookie，免掉线
+    refreshed = authenticate_user(user["username"], req.new_password)
+    if refreshed:
+        token = create_session_token(refreshed)
+        is_https = (
+            request.url.scheme == "https"
+            or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
+        )
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=token,
+            max_age=SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=is_https,
+            path="/",
+        )
+    return {"ok": True, "message": "密码修改成功"}
+
+
+@app.get("/api/admin/users")
+async def api_admin_list_users():
+    if not is_cloud_mode():
+        return {"users": [], "workspaces": []}
+    users = list_users()
+    ws_map: Dict[str, Dict[str, Any]] = {}
+    for u in users:
+        wid = u["workspace_id"]
+        if wid not in ws_map:
+            ws_map[wid] = {
+                "workspace_id": wid,
+                "workspace_label": u.get("workspace_label") or wid,
+                "member_count": 0,
+            }
+        ws_map[wid]["member_count"] += 1
+    return {"users": users, "workspaces": list(ws_map.values())}
+
+
+@app.post("/api/admin/users")
+async def api_admin_create_user(req: AdminCreateUserReq, request: Request):
+    if not is_cloud_mode():
+        raise HTTPException(400, "仅云端多租户模式支持开通子账号")
+    me = getattr(request.state, "user", None) or {}
+    shared_ws = (req.shared_workspace_id or "").strip() or me.get("workspace_id", "")
+    try:
+        created = create_user(
+            username=req.username,
+            password=req.password,
+            display_name=req.display_name,
+            role=req.role,
+            workspace_mode=req.workspace_mode,
+            shared_workspace_id=shared_ws,
+            workspace_label=req.workspace_label,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    with workspace_context(created["workspace_id"]):
+        init_db()
+    return {"ok": True, "user": created}
+
+
+@app.post("/api/admin/users/{username}/reset_password")
+async def api_admin_reset_password(username: str, req: AdminResetPasswordReq):
+    try:
+        admin_reset_password(username, req.new_password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/admin/users/{username}/toggle")
+async def api_admin_toggle_user(username: str, request: Request):
+    me = getattr(request.state, "user", None) or {}
+    try:
+        new_val = admin_toggle_user(username, me.get("username", ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "enabled": new_val}
+
+
+@app.delete("/api/admin/users/{username}")
+async def api_admin_delete_user(username: str, request: Request):
+    me = getattr(request.state, "user", None) or {}
+    try:
+        admin_delete_user(username, me.get("username", ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True}
+
+
+@app.get("/api/data/export_bundle")
+async def api_export_data_bundle():
+    """桌面端与云端通用：一键打包导出全部客户、发件、回信、加密邮箱矩阵、API 密钥与产品图册 (.zip)"""
+    try:
+        zip_path, download_name, _stats = create_export_bundle_zip()
+    except Exception as exc:
+        raise HTTPException(500, f"打包导出数据失败: {exc}")
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=download_name,
+        background=BackgroundTask(shutil.rmtree, zip_path.parent, True),
+    )
+
+
+@app.post("/api/data/import_bundle")
+async def api_import_data_bundle(
+    file: UploadFile = File(...),
+    mode: str = Form("replace"),
+):
+    """支持覆盖恢复 (replace) 与智能去重合并导入 (merge)，自动修复 Windows 路径与本地梯子代理残留"""
+    raw = await file.read()
+    if not raw or len(raw) < 100:
+        raise HTTPException(400, "上传的文件为空或不是有效的迁移压缩包 (.zip)")
+    clean_mode = (mode or "replace").strip().lower()
+    if clean_mode not in ("replace", "merge"):
+        clean_mode = "replace"
+    try:
+        if clean_mode == "merge":
+            result = import_bundle_merge(raw)
+        else:
+            result = import_bundle_replace(raw)
+        reset_cached_route()
+        reset_billing_circuit_breaker()
+        return {"ok": True, **result}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(500, f"导入迁移数据包失败: {exc}")
 
 
 # ==================== 1. 概览与全局状态 ====================
@@ -363,8 +674,9 @@ async def api_overview():
     ver = get_local_version_info()
 
     return {
-        "version": ver.get("version", "1.1.0"),
-        "data_dir": str(DATA_DIR),
+        "version": ver.get("version", "1.7.2"),
+        "cloud_mode": is_cloud_mode(),
+        "data_dir": str(get_data_dir()),
         "autopilot_enabled": settings.get("autopilot_enabled") == "1",
         "worker_stage": worker.current_stage,
         "primary_model": settings.get("primary_model", "gemini-4-hydrogen"),
@@ -875,7 +1187,7 @@ async def api_analyze_product_catalog(prod_id: int, file: UploadFile = File(...)
     if mime_type not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
         raise HTTPException(400, "请上传 PDF 图册 (.pdf) 或高清产品图 (.jpg / .png / .webp)")
 
-    saved_path = UPLOADS_DIR / f"catalog_p{prod_id}_{fname}"
+    saved_path = get_uploads_dir() / f"catalog_p{prod_id}_{fname}"
     saved_path.write_bytes(raw_bytes)
 
     if ext == ".pdf" and prod_id > 0:
@@ -1435,7 +1747,7 @@ async def api_export_leads_excel():
         ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 4, 12), 45)
 
     fname = f"{prod['name']}_客户名单_{today_str()}.xlsx"
-    save_path = EXPORTS_DIR / fname
+    save_path = get_exports_dir() / fname
     wb.save(str(save_path))
 
     buf = io.BytesIO(save_path.read_bytes())
@@ -1826,7 +2138,7 @@ async def api_send_manual_reply(
             if up and up.filename:
                 manual_uploads.append(up)
 
-        lead_att_dir = ATTACHMENTS_DIR / str(lead_id)
+        lead_att_dir = get_attachments_dir() / str(lead_id)
         lead_att_dir.mkdir(parents=True, exist_ok=True)
         for up in manual_uploads:
             safe_name = Path(up.filename).name
@@ -2250,7 +2562,7 @@ async def api_apply_update(req: UpdateApplyReq):
         raise HTTPException(400, msg)
     # 不写 .graceful_exit，触发 Windows 启动器自动在 0.3s 内用新版代码秒级重启后端！
     try:
-        (DATA_DIR / ".graceful_exit").unlink(missing_ok=True)
+        (get_data_dir() / ".graceful_exit").unlink(missing_ok=True)
     except Exception:
         pass
     asyncio.get_running_loop().call_later(0.6, lambda: os._exit(0))

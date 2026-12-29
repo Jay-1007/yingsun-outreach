@@ -19,13 +19,15 @@ from .ai_engine import (
     translate_foreign_to_chinese,
     verify_outreach_language_match,
 )
-from .config import COUNTRY_PROFILES
+from .auth import list_active_workspace_ids
+from .config import COUNTRY_PROFILES, get_current_workspace, is_cloud_mode, workspace_context
 from .database import (
     add_log,
     check_already_contacted_before_send,
     get_active_product,
     get_conn,
     get_setting,
+    init_db,
     is_corporate_email_duplicate,
     is_domain_or_company_duplicate,
     now_str,
@@ -90,12 +92,41 @@ class AutopilotWorker:
         self._task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._caffeinate_proc: Optional[subprocess.Popen] = None
-        self._last_imap_poll: float = 0.0
-        self._did_initial_deep_scan: bool = False
-        self.last_poll_bounces: int = 0
-        self.current_stage: str = "待命"
+        self._ws_states: Dict[str, Dict[str, Any]] = {}
+
+    def _state(self, ws_id: Optional[str] = None) -> Dict[str, Any]:
+        key = (ws_id or get_current_workspace() or "__desktop__") if is_cloud_mode() else "__desktop__"
+        st = self._ws_states.get(key)
+        if st is None:
+            st = {
+                "last_imap_poll": 0.0,
+                "did_initial_deep_scan": False,
+                "last_poll_bounces": 0,
+                "current_stage": "待命",
+                "bootstrapped": False,
+            }
+            self._ws_states[key] = st
+        return st
+
+    @property
+    def current_stage(self) -> str:
+        return self._state()["current_stage"]
+
+    @current_stage.setter
+    def current_stage(self, val: str) -> None:
+        self._state()["current_stage"] = val
+
+    @property
+    def last_poll_bounces(self) -> int:
+        return int(self._state().get("last_poll_bounces", 0))
+
+    @last_poll_bounces.setter
+    def last_poll_bounces(self, val: int) -> None:
+        self._state()["last_poll_bounces"] = int(val)
 
     def sync_sleep_prevention(self) -> None:
+        if is_cloud_mode():
+            return
         enabled = get_setting("autopilot_enabled", "0") == "1"
         prevent = get_setting("prevent_sleep", "1") == "1"
         should_hold = enabled and prevent
@@ -125,13 +156,16 @@ class AutopilotWorker:
                 pass
             self._caffeinate_proc = None
 
-    def start(self) -> None:
+    def _bootstrap_current_workspace(self) -> None:
+        st = self._state()
+        if st.get("bootstrapped"):
+            return
+        init_db()
         requeued_cnt = 0
         gov_cleaned = 0
         subj_cleaned = 0
         with get_conn() as conn:
             conn.execute("UPDATE search_tasks SET status = 'running' WHERE status = 'paused'")
-            # 自动回炉修复待发队列里此前被抓进来的招聘/法务隐私邮箱 (如 vagas@ / lgpd@ / rh@)
             pending_rows = conn.execute(
                 "SELECT id, company_name, email, subject, subject_cn FROM leads WHERE status IN ('queued', 'standby_b')"
             ).fetchall()
@@ -153,7 +187,6 @@ class AutopilotWorker:
                         (clean_s, clean_scn, pr["id"]),
                     )
                     subj_cleaned += 1
-            # 0 成本顺手淘汰队列中尚未送检的各国政府/学校网站 (.gov.br / .gob.mx 等)
             ungraded_rows = conn.execute(
                 "SELECT id, domain FROM leads WHERE status IN ('discovered', 'scraped', 'customs_need_web') AND domain != ''"
             ).fetchall()
@@ -170,6 +203,18 @@ class AutopilotWorker:
             add_log("标题优化", f"已自动清洗 {subj_cleaned} 条待发队列历史标题，去除生硬的「中国工厂 —」前缀与转发括号，提升打开率", "success")
         if gov_cleaned > 0:
             add_log("政府拦截", f"本地0成本自动清除了 {gov_cleaned} 个政府/教育站点(.gov/.gob)，不消耗 AI 额度", "info")
+        st["bootstrapped"] = True
+
+    def start(self) -> None:
+        if is_cloud_mode():
+            for ws_id in list_active_workspace_ids():
+                try:
+                    with workspace_context(ws_id):
+                        self._bootstrap_current_workspace()
+                except Exception:
+                    pass
+        else:
+            self._bootstrap_current_workspace()
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())
@@ -189,52 +234,64 @@ class AutopilotWorker:
             except asyncio.CancelledError:
                 pass
 
+    async def _run_one_workspace_tick(self) -> bool:
+        self._bootstrap_current_workspace()
+        self.sync_sleep_prevention()
+        is_on = get_setting("autopilot_enabled", "0") == "1"
+        if not is_on:
+            self.current_stage = "已暂停"
+            return False
+
+        st = self._state()
+        now_ts = asyncio.get_event_loop().time()
+        if now_ts - st["last_imap_poll"] >= 90.0:
+            st["last_imap_poll"] = now_ts
+            do_deep = not st["did_initial_deep_scan"]
+            st["did_initial_deep_scan"] = True
+            await self.poll_all_inboxes_once(deep_scan=do_deep)
+
+        did_search = await self._step_search_tasks()
+        did_customs_lookup = await self._step_customs_website_lookup()
+        did_scrape = await self._step_scrape_one_lead()
+        did_ai = await self._step_ai_grade_one_lead()
+        did_send = await self._step_dispatch_one_email()
+
+        did_any = any([did_search, did_customs_lookup, did_scrape, did_ai, did_send])
+        if not did_any:
+            with get_conn() as conn:
+                q_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != ''"
+                ).fetchone()["c"]
+            if q_cnt > 0:
+                self.current_stage = f"待发 {q_cnt} 封排期中（等待目标国进入 09:00~19:30 白天或邮箱间隔冷却）"
+            else:
+                self.current_stage = "后台巡航监控回信与排期中"
+        return did_any
+
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self.sync_sleep_prevention()
-                is_on = get_setting("autopilot_enabled", "0") == "1"
-
-                if not is_on:
-                    self.current_stage = "已暂停"
-                    await asyncio.sleep(3.0)
-                    continue
-
-                # 1) 每隔 90 秒优先巡检一次收件箱回信与系统退信（启动首轮自动做一次 14 天全量补扫，补齐阿里邮箱等历史退信！）
-                now_ts = asyncio.get_event_loop().time()
-                if now_ts - self._last_imap_poll >= 90.0:
-                    self._last_imap_poll = now_ts
-                    do_deep = not self._did_initial_deep_scan
-                    self._did_initial_deep_scan = True
-                    await self.poll_all_inboxes_once(deep_scan=do_deep)
-
-                # 2) 处理待拆解或待搜索的 Google 拓客任务（每次跑 1 条搜索词，温和不卡顿）
-                did_search = await self._step_search_tasks()
-
-                # 3) 处理老海关 Excel 中缺少官网的记录，联网搜回官网（每次处理 1 家）
-                did_customs_lookup = await self._step_customs_website_lookup()
-
-                # 4) 抓取 1 家已发现官网但尚未抓取邮箱/正文的客户
-                did_scrape = await self._step_scrape_one_lead()
-
-                # 5) 调用 Gemini 4 Hydrogen 对 1 家已抓到有效邮箱的客户进行分级与写信（内置 13 秒节流）
-                did_ai = await self._step_ai_grade_one_lead()
-
-                # 6) 检查发信与自动跟进队列（若账号池冷却完毕且处于客户白天，投递 1 封）
-                did_send = await self._step_dispatch_one_email()
-
-                if not any([did_search, did_customs_lookup, did_scrape, did_ai, did_send]):
-                    with get_conn() as conn:
-                        q_cnt = conn.execute(
-                            "SELECT COUNT(*) AS c FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != ''"
-                        ).fetchone()["c"]
-                    if q_cnt > 0:
-                        self.current_stage = f"待发 {q_cnt} 封排期中（等待目标国进入 09:00~19:30 白天或邮箱间隔冷却）"
-                    else:
-                        self.current_stage = "后台巡航监控回信与排期中"
-                    await asyncio.sleep(5.0)
+                if is_cloud_mode():
+                    ws_list = list_active_workspace_ids()
+                    if not ws_list:
+                        await asyncio.sleep(4.0)
+                        continue
+                    any_active = False
+                    for ws_id in ws_list:
+                        if self._stop_event.is_set():
+                            break
+                        with workspace_context(ws_id):
+                            try:
+                                if await self._run_one_workspace_tick():
+                                    any_active = True
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                add_log("系统", f"后台循环捕获异常并已自动恢复: {exc}", "warn")
+                    await asyncio.sleep(1.5 if any_active else 4.0)
                 else:
-                    await asyncio.sleep(1.5)
+                    did_any = await self._run_one_workspace_tick()
+                    await asyncio.sleep(1.5 if did_any else 4.0)
 
             except asyncio.CancelledError:
                 break

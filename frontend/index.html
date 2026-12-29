@@ -244,6 +244,142 @@
 </head>
 <body>
 
+  <!-- 云端登录全屏遮罩层（仅云端多租户模式未登录时显示，桌面单机版永不显示） -->
+  <div id="cloudLoginOverlay" style="display:none; position:fixed; inset:0; z-index:9999; background:radial-gradient(circle at 20% 20%, #172554 0%, #0b1120 55%, #050811 100%); align-items:center; justify-content:center; padding:20px;">
+    <div style="width:100%; max-width:390px; background:rgba(15,23,42,0.88); border:1px solid rgba(148,163,184,0.22); border-radius:20px; padding:32px 28px; box-shadow:0 24px 64px rgba(0,0,0,0.55); backdrop-filter:blur(16px); color:#f8fafc;">
+      <div style="display:flex; flex-direction:column; align-items:center; text-align:center; margin-bottom:22px;">
+        <img src="/static/icon.png?v=1.7.2" alt="智拓AI" style="width:56px; height:56px; border-radius:14px; box-shadow:0 8px 24px rgba(37,99,235,0.38); margin-bottom:12px;" />
+        <div style="font-size:21px; font-weight:700; letter-spacing:0.5px;">智拓AI 云端协同版</div>
+        <div style="font-size:12px; color:#94a3b8; margin-top:4px;">全球外贸智能拓客 · 多端实时同步 · 24h 云端挂机</div>
+      </div>
+      <form onsubmit="submitCloudLogin(event)" style="display:flex; flex-direction:column; gap:13px;">
+        <div>
+          <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:5px;">登录账号</label>
+          <input id="loginUsername" type="text" autocomplete="username" placeholder="请输入账号" required
+            style="width:100%; padding:10px 13px; border-radius:10px; border:1px solid rgba(148,163,184,0.28); background:rgba(30,41,59,0.85); color:#fff; font-size:13.5px; outline:none;" />
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:5px;">登录密码</label>
+          <input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入密码" required
+            style="width:100%; padding:10px 13px; border-radius:10px; border:1px solid rgba(148,163,184,0.28); background:rgba(30,41,59,0.85); color:#fff; font-size:13.5px; outline:none;" />
+        </div>
+        <div id="loginErrorBox" style="display:none; background:rgba(239,68,68,0.16); border:1px solid rgba(248,113,113,0.4); color:#fecaca; font-size:12px; padding:8px 11px; border-radius:8px;"></div>
+        <button id="btnCloudLogin" type="submit"
+          style="margin-top:4px; width:100%; padding:11px; border-radius:10px; background:linear-gradient(135deg,#2563eb,#0ea5e9); color:#fff; font-weight:600; font-size:14px; border:none; cursor:pointer; box-shadow:0 8px 20px rgba(37,99,235,0.35);">
+          安全登录工作台
+        </button>
+      </form>
+      <div style="margin-top:18px; padding-top:14px; border-top:1px solid rgba(148,163,184,0.15); font-size:11px; color:#64748b; text-align:center;">
+        🔒 全程 TLS 加密传输 · 独立加密密钥隔离 · 防暴力破解保护
+      </div>
+    </div>
+  </div>
+
+  <!-- 超级管理员：子账号与多工厂空间管理弹窗 -->
+  <div id="adminUsersModal" class="modal-mask">
+    <div class="modal-box" style="max-width:740px; max-height:88vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div>
+          <strong style="font-size:15px;">👥 子账号与多工厂空间管理</strong>
+          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">支持「同公司协同共享客户库（防撞客）」与「其他工厂 100% 物理隔离独立空间」两种开通模式</div>
+        </div>
+        <button onclick="document.getElementById('adminUsersModal').style.display='none'" style="color:var(--muted); font-size:18px;">✕</button>
+      </div>
+
+      <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px;">
+        <div style="font-weight:700; font-size:13px; margin-bottom:10px;">➕ 开通新账号</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:9px; margin-bottom:10px;">
+          <div>
+            <label class="label">登录账号（字母/数字）</label>
+            <input id="auUsername" class="input" placeholder="如 colleague1 或 factoryA" />
+          </div>
+          <div>
+            <label class="label">初始密码（至少6位）</label>
+            <input id="auPassword" type="text" class="input" placeholder="如 Factory@2026" />
+          </div>
+          <div>
+            <label class="label">备注名称 / 工厂名</label>
+            <input id="auDisplayName" class="input" placeholder="如 同事小李 / 永康五金厂" />
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1px solid var(--border); background:#fff; cursor:pointer;">
+            <input type="radio" name="auWsMode" value="shared" checked onchange="toggleAuWsMode()" style="margin-top:2px;" />
+            <div>
+              <div style="font-weight:600; font-size:12.5px;">🤝 同公司协同成员（共享客户库/防撞客）</div>
+              <div style="font-size:11px; color:var(--muted); margin-top:2px;">适合本公司同事：独立登录账密，实时共享同一套客户库、发件记录与回信，绝不重复开发买家</div>
+            </div>
+          </label>
+          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:9px; border:1px solid var(--border); background:#fff; cursor:pointer;">
+            <input type="radio" name="auWsMode" value="isolated" onchange="toggleAuWsMode()" style="margin-top:2px;" />
+            <div>
+              <div style="font-weight:600; font-size:12.5px;">🏭 独立工厂子账号（100% 物理隔离）</div>
+              <div style="font-size:11px; color:var(--muted); margin-top:2px;">适合商用卖给其他工厂：客户库、邮箱池、产品图册、API 密钥全部物理隔绝，互不可见</div>
+            </div>
+          </label>
+        </div>
+
+        <div id="auSharedWsBox" style="display:flex; gap:10px; align-items:center; margin-bottom:10px;">
+          <label class="label" style="margin:0; white-space:nowrap;">加入目标共享空间：</label>
+          <select id="auSharedWsSelect" class="input" style="max-width:300px;"></select>
+        </div>
+        <div id="auIsolatedLabelBox" style="display:none; gap:10px; align-items:center; margin-bottom:10px;">
+          <label class="label" style="margin:0; white-space:nowrap;">新工厂空间名称：</label>
+          <input id="auWorkspaceLabel" class="input" style="max-width:300px;" placeholder="如 永康保温杯厂专属空间" />
+        </div>
+
+        <div style="display:flex; justify-content:flex-end;">
+          <button class="btn btn-primary" onclick="submitCreateSubUser()">立即创建账号</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>登录账号</th>
+              <th>备注 / 角色</th>
+              <th>所属数据空间</th>
+              <th>状态</th>
+              <th>最后登录</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="adminUsersTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改登录密码弹窗 -->
+  <div id="changePwdModal" class="modal-mask">
+    <div class="modal-box" style="max-width:400px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <strong style="font-size:15px;">🔑 修改登录密码</strong>
+        <button onclick="document.getElementById('changePwdModal').style.display='none'" style="color:var(--muted); font-size:18px;">✕</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div>
+          <label class="label">当前原密码</label>
+          <input id="cpOldPwd" type="password" class="input" />
+        </div>
+        <div>
+          <label class="label">新密码（至少 6 位）</label>
+          <input id="cpNewPwd" type="password" class="input" />
+        </div>
+        <div>
+          <label class="label">再次确认新密码</label>
+          <input id="cpNewPwd2" type="password" class="input" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+          <button class="btn btn-secondary" onclick="document.getElementById('changePwdModal').style.display='none'">取消</button>
+          <button class="btn btn-primary" onclick="submitChangeOwnPassword()">确认修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 全局轻提示 -->
   <div id="toast" class="toast"></div>
 
@@ -513,6 +649,12 @@
           <span id="topKeyHint"></span>
           <span id="topModelLabel">模型：gemini-4-hydrogen</span>
           <span id="topAccLabel">在线邮箱：0 个</span>
+          <div id="cloudUserBar" style="display:none; align-items:center; gap:8px; padding-left:10px; border-left:1px solid var(--border);">
+            <span id="cloudUserBadge" style="font-weight:600; color:var(--text); background:#f1f5f9; padding:3px 9px; border-radius:99px; font-size:11.5px;"></span>
+            <button id="btnAdminUsers" style="display:none; padding:4px 9px; font-size:11.5px;" class="btn btn-secondary" onclick="openAdminUsersModal()">👥 子账号管理</button>
+            <button style="padding:4px 8px; font-size:11.5px;" class="btn btn-secondary" onclick="openChangePwdModal()">🔑 改密码</button>
+            <button style="padding:4px 8px; font-size:11.5px;" class="btn btn-danger" onclick="doCloudLogout()">退出</button>
+          </div>
         </div>
       </header>
 
@@ -954,7 +1096,35 @@
               </div>
             </div>
 
-            <div class="card">
+            <div class="card" style="border-color:#bfdbfe; background:linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                <div>
+                  <div style="font-size:14px; font-weight:700;">📦 一键导出全部数据 / 云端迁移与团队合并</div>
+                  <div style="font-size:12px; color:var(--muted); margin-top:2px;">包含全部客户库、发件记录、回信、加密邮箱矩阵、API 密钥与产品图册（换电脑/上云/合并同事客户一键完成）</div>
+                </div>
+                <button id="btnExportAllData" class="btn btn-primary" onclick="exportAllDataBundle()">📦 一键导出全部数据 (.zip)</button>
+              </div>
+              <div style="padding-top:10px; border-top:1px dashed var(--border);">
+                <div style="font-size:12px; font-weight:600; margin-bottom:7px;">📥 导入迁移数据包 (.zip)：</div>
+                <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:12px; margin-bottom:9px;">
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+                    <input type="radio" name="importBundleMode" value="replace" checked />
+                    <span><strong>完整覆盖恢复</strong>（把主力 Windows 数据原封不动搬上来）</span>
+                  </label>
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+                    <input type="radio" name="importBundleMode" value="merge" />
+                    <span><strong>🔄 智能去重合并</strong>（把同事电脑跑的另一批客户合并进来，老数据不丢）</span>
+                  </label>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <input id="importBundleFile" type="file" accept=".zip" class="input" style="max-width:300px; padding:5px 8px; font-size:12px;" />
+                  <button id="btnImportBundle" class="btn btn-secondary" onclick="importDataBundle()">开始导入数据包</button>
+                </div>
+                <div id="importBundleResult" style="display:none; margin-top:8px; padding:9px 11px; border-radius:8px; font-size:12px; line-height:1.55;"></div>
+              </div>
+            </div>
+
+            <div id="desktopUpdateCard" class="card">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <div>
                   <div style="font-size:14px; font-weight:700;">软件在线自动更新</div>
@@ -968,9 +1138,10 @@
                 <label class="label">远程版本更新源地址（已默认内置官方仓库通道，留空即可自动推送）</label>
                 <input id="setUpdateUrl" class="input" placeholder="已默认绑定官方 GitHub 自动更新源，无需手动修改" />
               </div>
-              <div style="margin-top:14px; display:flex; justify-content:flex-end;">
-                <button class="btn btn-primary" onclick="saveAllSettings()">保存全部设置</button>
-              </div>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end;">
+              <button class="btn btn-primary" style="padding:9px 22px; font-size:13.5px;" onclick="saveAllSettings()">💾 保存全部设置</button>
             </div>
           </div>
         </div>
@@ -1029,6 +1200,10 @@
         }
       }
       const data = await resp.json().catch(() => ({}));
+      if (resp.status === 401 && window._isCloudMode) {
+        showCloudLoginOverlay();
+        throw new Error(data.detail || '请先登录智拓AI账号');
+      }
       if (!resp.ok) {
         throw new Error(data.detail || data.error || ('请求失败 ' + resp.status));
       }
@@ -3046,37 +3221,345 @@
         .replace(/"/g, '&quot;');
     }
 
-    // 启动初始化与定时静默同步
-    refreshOverview();
-    setInterval(refreshOverview, 3500);
+    // ==================== 云端账号登录、子账号管理与一键迁移 ====================
+    window._isCloudMode = false;
+    window._cloudUser = null;
+    let _overviewTimer = null;
 
-    // 桌面端免节流心跳保活（Web Worker 不受最小化后台标签页节流影响）+ 关闭窗口优雅回收后台通知
-    (function setupDesktopLifecycle() {
-      const pingUrl = window.location.origin + '/api/ping';
-      fetch(pingUrl, { cache: 'no-store' }).catch(() => {});
+    function showCloudLoginOverlay() {
+      const el = document.getElementById('cloudLoginOverlay');
+      if (el) el.style.display = 'flex';
+      if (_overviewTimer) {
+        clearInterval(_overviewTimer);
+        _overviewTimer = null;
+      }
+      setTimeout(() => {
+        const u = document.getElementById('loginUsername');
+        if (u && !u.value) u.focus();
+      }, 60);
+    }
+
+    function applyCloudUserUI(user) {
+      window._cloudUser = user;
+      const bar = document.getElementById('cloudUserBar');
+      const badge = document.getElementById('cloudUserBadge');
+      const adminBtn = document.getElementById('btnAdminUsers');
+      if (window._isCloudMode && user) {
+        if (bar) bar.style.display = 'flex';
+        const roleTag = user.role === 'admin' ? '管理员' : '成员';
+        if (badge) badge.textContent = `👤 ${user.username} (${roleTag}) · ${user.workspace_label || user.workspace_id}`;
+        if (adminBtn) adminBtn.style.display = user.role === 'admin' ? 'inline-flex' : 'none';
+        const updCard = document.getElementById('desktopUpdateCard');
+        if (updCard) updCard.style.display = 'none';
+        const sleepChk = document.getElementById('setPreventSleep');
+        if (sleepChk && sleepChk.parentElement) sleepChk.parentElement.style.display = 'none';
+      }
+    }
+
+    async function submitCloudLogin(ev) {
+      ev.preventDefault();
+      const username = (document.getElementById('loginUsername').value || '').trim();
+      const password = document.getElementById('loginPassword').value || '';
+      const errBox = document.getElementById('loginErrorBox');
+      const btn = document.getElementById('btnCloudLogin');
+      if (errBox) errBox.style.display = 'none';
+      if (btn) { btn.disabled = true; btn.textContent = '验证登录中...'; }
       try {
-        const blob = new Blob([
-          `const u = ${JSON.stringify(pingUrl)}; setInterval(() => { fetch(u, {cache:'no-store'}).catch(()=>{}); }, 3000);`
-        ], { type: 'application/javascript' });
-        window._hbWorker = new Worker(URL.createObjectURL(blob));
-      } catch (_) {
-        setInterval(() => { fetch(pingUrl, { cache: 'no-store' }).catch(() => {}); }, 3000);
-      }
-      window.addEventListener('pagehide', () => {
-        if (!window._reloadingForUpdate && navigator.sendBeacon) {
-          navigator.sendBeacon('/api/window_closed', '');
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || '账号或密码错误');
+        document.getElementById('cloudLoginOverlay').style.display = 'none';
+        document.getElementById('loginPassword').value = '';
+        applyCloudUserUI(data.user);
+        showToast(`欢迎回来，${data.user.display_name || data.user.username}！`);
+        await refreshOverview();
+        if (!_overviewTimer) _overviewTimer = setInterval(refreshOverview, 3500);
+      } catch (e) {
+        if (errBox) {
+          errBox.textContent = e.message;
+          errBox.style.display = 'block';
         }
-      });
-    })();
-
-    // 打开软件立即自动检查新版本（若刚开机网络未就绪则 12 秒后自动补查一次），并在运行中每 15 分钟静默巡检新推送
-    setTimeout(async () => {
-      const ok = await silentAutoCheckUpdate();
-      if (!ok) {
-        setTimeout(silentAutoCheckUpdate, 12000);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '安全登录工作台'; }
       }
-    }, 1200);
-    setInterval(silentAutoCheckUpdate, 15 * 60 * 1000);
+    }
+
+    async function doCloudLogout() {
+      if (!confirm('确定退出当前云端账号登录吗？（云端后台自动拓客将继续在服务器运行，不受退出影响）')) return;
+      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      window._cloudUser = null;
+      showCloudLoginOverlay();
+    }
+
+    function openChangePwdModal() {
+      document.getElementById('cpOldPwd').value = '';
+      document.getElementById('cpNewPwd').value = '';
+      document.getElementById('cpNewPwd2').value = '';
+      document.getElementById('changePwdModal').style.display = 'flex';
+    }
+
+    async function submitChangeOwnPassword() {
+      const old_password = document.getElementById('cpOldPwd').value;
+      const new_password = document.getElementById('cpNewPwd').value;
+      const new_password2 = document.getElementById('cpNewPwd2').value;
+      if (!old_password || !new_password) return showToast('请填写原密码与新密码', true);
+      if (new_password !== new_password2) return showToast('两次输入的新密码不一致', true);
+      try {
+        await apiJson('/api/auth/change_password', {
+          method: 'POST',
+          body: JSON.stringify({ old_password, new_password }),
+        });
+        document.getElementById('changePwdModal').style.display = 'none';
+        showToast('登录密码已成功修改！');
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function toggleAuWsMode() {
+      const mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'shared';
+      document.getElementById('auSharedWsBox').style.display = mode === 'shared' ? 'flex' : 'none';
+      document.getElementById('auIsolatedLabelBox').style.display = mode === 'isolated' ? 'flex' : 'none';
+    }
+
+    async function openAdminUsersModal() {
+      document.getElementById('adminUsersModal').style.display = 'flex';
+      toggleAuWsMode();
+      await loadAdminUsersList();
+    }
+
+    async function loadAdminUsersList() {
+      try {
+        const res = await apiJson('/api/admin/users');
+        const sel = document.getElementById('auSharedWsSelect');
+        if (sel) {
+          sel.innerHTML = (res.workspaces || []).map(w =>
+            `<option value="${escapeHtml(w.workspace_id)}">${escapeHtml(w.workspace_label)} (${escapeHtml(w.workspace_id)} · ${w.member_count}人)</option>`
+          ).join('');
+        }
+        const wsCountMap = {};
+        (res.workspaces || []).forEach(w => { wsCountMap[w.workspace_id] = w.member_count; });
+        const tbody = document.getElementById('adminUsersTableBody');
+        tbody.innerHTML = (res.users || []).map(u => {
+          const isMe = window._cloudUser && u.username === window._cloudUser.username;
+          const sharedTag = (wsCountMap[u.workspace_id] || 1) > 1
+            ? `<span style="color:#2563eb; font-weight:600;">🤝 同公司共享</span>`
+            : `<span style="color:#059669; font-weight:600;">🏭 独立空间</span>`;
+          const statusTag = u.enabled
+            ? `<span style="color:var(--success); font-weight:600;">正常</span>`
+            : `<span style="color:var(--danger); font-weight:600;">已停用</span>`;
+          return `
+            <tr>
+              <td><strong>${escapeHtml(u.username)}</strong>${isMe ? ' <span style="font-size:11px; color:var(--primary);">(当前)</span>' : ''}</td>
+              <td>${escapeHtml(u.display_name)} <span style="color:var(--muted); font-size:11px;">(${u.role === 'admin' ? '超管' : '子账号'})</span></td>
+              <td>${sharedTag}<div style="font-size:11px; color:var(--muted);">${escapeHtml(u.workspace_label || u.workspace_id)} [${escapeHtml(u.workspace_id)}]</div></td>
+              <td>${statusTag}</td>
+              <td style="font-size:11.5px; color:var(--muted);">${escapeHtml(u.last_login_at || '从未登录')}</td>
+              <td>
+                <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                  <button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminResetUserPwd('${escapeHtml(u.username)}')">重置密码</button>
+                  ${isMe ? '' : `<button class="btn btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="adminToggleUser('${escapeHtml(u.username)}')">${u.enabled ? '停用' : '启用'}</button>`}
+                  ${isMe ? '' : `<button class="btn btn-danger" style="padding:3px 7px; font-size:11px;" onclick="adminDeleteUser('${escapeHtml(u.username)}')">删除</button>`}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {
+        showToast('加载账号列表失败: ' + e.message, true);
+      }
+    }
+
+    async function submitCreateSubUser() {
+      const username = (document.getElementById('auUsername').value || '').trim();
+      const password = (document.getElementById('auPassword').value || '').trim();
+      const display_name = (document.getElementById('auDisplayName').value || '').trim();
+      const workspace_mode = (document.querySelector('input[name="auWsMode"]:checked') || {}).value || 'shared';
+      const shared_workspace_id = document.getElementById('auSharedWsSelect').value || '';
+      const workspace_label = (document.getElementById('auWorkspaceLabel').value || '').trim();
+      if (!username || !password) return showToast('请填写登录账号和初始密码', true);
+      try {
+        await apiJson('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username,
+            password,
+            display_name,
+            role: 'user',
+            workspace_mode,
+            shared_workspace_id,
+            workspace_label,
+          }),
+        });
+        document.getElementById('auUsername').value = '';
+        document.getElementById('auPassword').value = '';
+        document.getElementById('auDisplayName').value = '';
+        document.getElementById('auWorkspaceLabel').value = '';
+        showToast(`账号 ${username} 创建成功！`);
+        loadAdminUsersList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function adminResetUserPwd(username) {
+      const np = prompt(`请输入账号【${username}】的新密码（至少 6 位）：`);
+      if (!np) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(username)}/reset_password`, {
+          method: 'POST',
+          body: JSON.stringify({ new_password: np }),
+        });
+        showToast(`已重置 ${username} 的密码并立即下线旧会话`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function adminToggleUser(username) {
+      try {
+        const res = await apiJson(`/api/admin/users/${encodeURIComponent(username)}/toggle`, { method: 'POST' });
+        showToast(`账号 ${username} 已${res.enabled ? '启用' : '停用'}`);
+        loadAdminUsersList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function adminDeleteUser(username) {
+      if (!confirm(`确定删除登录账号【${username}】吗？（已产生的客户数据文件仍会保留在服务器磁盘中不会误删）`)) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        showToast(`账号 ${username} 已删除`);
+        loadAdminUsersList();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function exportAllDataBundle() {
+      const btn = document.getElementById('btnExportAllData');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在安全热备打包...'; }
+      showToast('正在打包全部客户、发件、回信、加密邮箱矩阵与产品图册，马上开始下载...');
+      const a = document.createElement('a');
+      a.href = '/api/data/export_bundle?t=' + Date.now();
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        if (btn) { btn.disabled = false; btn.textContent = '📦 一键导出全部数据 (.zip)'; }
+      }, 2200);
+    }
+
+    async function importDataBundle() {
+      const fileInput = document.getElementById('importBundleFile');
+      if (!fileInput || !fileInput.files || !fileInput.files[0]) {
+        return showToast('请先选择导出的 .zip 数据包文件', true);
+      }
+      const mode = (document.querySelector('input[name="importBundleMode"]:checked') || {}).value || 'replace';
+      const confirmTip = mode === 'replace'
+        ? '确定执行【完整覆盖恢复】吗？\n\n• 当前工作空间的旧数据会先自动备份，随后完整恢复为压缩包里的客户、邮箱、发件与图册\n• 导入完成后将自动切换英国直连并暂挂自动运行（请关闭旧电脑自动运行后再开启本端开关）'
+        : '确定执行【智能去重合并】吗？\n\n• 当前已有老客户、老邮箱一条不丢\n• 自动把压缩包里的新客户、新发件、新回信与新邮箱安全合并进来，重复域名/邮箱自动跳过防重！';
+      if (!confirm(confirmTip)) return;
+
+      const btn = document.getElementById('btnImportBundle');
+      const resBox = document.getElementById('importBundleResult');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在导入处理中...'; }
+      if (resBox) resBox.style.display = 'none';
+      try {
+        const fd = new FormData();
+        fd.append('file', fileInput.files[0]);
+        fd.append('mode', mode);
+        const resp = await fetch('/api/data/import_bundle', { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 401 && window._isCloudMode) {
+          showCloudLoginOverlay();
+          throw new Error('登录已失效，请重新登录');
+        }
+        if (!resp.ok) throw new Error(data.detail || '导入失败');
+        fileInput.value = '';
+        if (resBox) {
+          resBox.style.display = 'block';
+          resBox.style.background = '#ecfdf5';
+          resBox.style.color = '#065f46';
+          if (data.mode === 'merge') {
+            resBox.innerHTML = `✅ <strong>智能去重合并成功！</strong><br/>新增客户 <strong>${data.added_leads}</strong> 家 · 自动去重跳过 <strong>${data.skipped_dup_leads}</strong> 家（同步进展 ${data.upgraded_leads} 家） · 新增往来邮件 <strong>${data.added_messages}</strong> 条 · 新增邮箱 <strong>${data.added_accounts}</strong> 个。<br/>当前空间累计线索 ${data.leads_total} 条（精准 A/B 级 ${data.grade_ab} 家）。`;
+          } else {
+            resBox.innerHTML = `✅ <strong>完整恢复迁移成功！</strong><br/>已还原 <strong>${data.leads_total}</strong> 条线索（精准 ${data.grade_ab} 家）、<strong>${data.sent_total}</strong> 条发件、<strong>${data.replied_total}</strong> 家回信、<strong>${data.accounts_total}</strong> 个发信邮箱${data.proxy_switched_direct ? '（已自动切换云端直连 Google）' : ''}。<br/>⚠️ 为防双端撞客，已自动先暂停左下角开关：请先关闭原电脑软件的自动运行，再打开本页左下角自动运行开关！`;
+          }
+        }
+        showToast('数据包导入成功！正在刷新工作台...');
+        await refreshOverview();
+        await loadSettingsForm();
+      } catch (e) {
+        if (resBox) {
+          resBox.style.display = 'block';
+          resBox.style.background = '#fef2f2';
+          resBox.style.color = '#991b1b';
+          resBox.textContent = '导入失败：' + e.message;
+        }
+        showToast(e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '开始导入数据包'; }
+      }
+    }
+
+    // 启动初始化：先探测云端模式与会话状态，再启动定时同步（桌面版零感知秒进）
+    async function bootstrapApp() {
+      try {
+        const resp = await fetch('/api/auth/me', { cache: 'no-store' });
+        const me = await resp.json().catch(() => ({ cloud_mode: false, authenticated: true }));
+        window._isCloudMode = Boolean(me.cloud_mode);
+        if (window._isCloudMode) {
+          if (!me.authenticated) {
+            showCloudLoginOverlay();
+            return;
+          }
+          applyCloudUserUI(me.user);
+        }
+      } catch (_) {
+        window._isCloudMode = false;
+      }
+
+      await refreshOverview();
+      if (!_overviewTimer) _overviewTimer = setInterval(refreshOverview, 3500);
+
+      // 桌面端心跳保活与自动热更新检查（云端模式无需桌面心跳与客户端自升级）
+      if (!window._isCloudMode) {
+        (function setupDesktopLifecycle() {
+          const pingUrl = window.location.origin + '/api/ping';
+          fetch(pingUrl, { cache: 'no-store' }).catch(() => {});
+          try {
+            const blob = new Blob([
+              `const u = ${JSON.stringify(pingUrl)}; setInterval(() => { fetch(u, {cache:'no-store'}).catch(()=>{}); }, 3000);`
+            ], { type: 'application/javascript' });
+            window._hbWorker = new Worker(URL.createObjectURL(blob));
+          } catch (_) {
+            setInterval(() => { fetch(pingUrl, { cache: 'no-store' }).catch(() => {}); }, 3000);
+          }
+          window.addEventListener('pagehide', () => {
+            if (!window._reloadingForUpdate && navigator.sendBeacon) {
+              navigator.sendBeacon('/api/window_closed', '');
+            }
+          });
+        })();
+
+        setTimeout(async () => {
+          const ok = await silentAutoCheckUpdate();
+          if (!ok) {
+            setTimeout(silentAutoCheckUpdate, 12000);
+          }
+        }, 1200);
+        setInterval(silentAutoCheckUpdate, 15 * 60 * 1000);
+      }
+    }
+
+    bootstrapApp();
   </script>
 </body>
 </html>

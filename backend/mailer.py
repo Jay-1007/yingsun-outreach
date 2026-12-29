@@ -14,7 +14,7 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -329,13 +329,23 @@ def parse_email_address_list(raw: str) -> List[str]:
     return out
 
 
+def _is_valid_rfc_message_id(mid: str) -> bool:
+    """校验是否为合法的 RFC 5322 Message-ID（含尖括号与@且无空白），严禁将内部 fp-/local- 去重指纹塞进 In-Reply-To 导致海外反垃圾拒收"""
+    s = (mid or "").strip()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    if s.startswith(("fp-", "local-", "bounce-")):
+        return False
+    return s.startswith("<") and s.endswith(">") and "@" in s[1:-1]
+
+
 def _send_smtp_sync(
     account: Dict[str, Any],
     to_email: str,
     subject: str,
     body_text: str,
     in_reply_to: str = "",
-    attachment_paths: Optional[List[Path]] = None,
+    attachment_paths: Optional[List[Any]] = None,
     cc_emails: Optional[List[str]] = None,
 ) -> str:
     sender_email = account["email"].strip()
@@ -363,35 +373,54 @@ def _send_smtp_sync(
     if cc_list:
         msg["Cc"] = ", ".join(cc_list)
     msg["Subject"] = subject.strip()
+    msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = msg_id
-    if in_reply_to:
-        msg["In-Reply-To"] = in_reply_to
-        msg["References"] = in_reply_to
+    if _is_valid_rfc_message_id(in_reply_to):
+        clean_reply_id = in_reply_to.strip()
+        msg["In-Reply-To"] = clean_reply_id
+        msg["References"] = clean_reply_id
 
     msg.set_content(body_text)
 
-    for p in attachment_paths or []:
-        if p and p.exists():
-            ctype, encoding = mimetypes.guess_type(str(p))
+    has_attachments = False
+    for item in attachment_paths or []:
+        if isinstance(item, tuple) and len(item) == 2:
+            p, disp_name = item[0], (item[1] or "").strip()
+        else:
+            p, disp_name = item, ""
+        if p and Path(p).exists():
+            p_obj = Path(p)
+            fname = disp_name or p_obj.name
+            ctype, encoding = mimetypes.guess_type(fname)
             if ctype is None or encoding is not None:
                 ctype = "application/octet-stream"
             maintype, subtype = ctype.split("/", 1)
             msg.add_attachment(
-                p.read_bytes(),
+                p_obj.read_bytes(),
                 maintype=maintype,
                 subtype=subtype,
-                filename=p.name,
+                filename=fname,
             )
+            has_attachments = True
 
     all_rcpts = to_list + cc_list
+    smtp_timeout = 90 if has_attachments else 30
+
+    def _do_send(server):
+        refused = server.send_message(msg, from_addr=sender_email, to_addrs=all_rcpts)
+        if refused:
+            detail = "; ".join(f"{k}: {v}" for k, v in refused.items())
+            raise RuntimeError(f"SMTP 服务器拒收部分收件人 ({detail})")
+        return refused
+
     try:
         _smtp_execute(
             host,
             port,
             sender_email,
             pwd,
-            25,
-            lambda s: s.send_message(msg, from_addr=sender_email, to_addrs=all_rcpts),
+            smtp_timeout,
+            _do_send,
         )
     except Exception as exc:
         raise RuntimeError(_format_mail_conn_error("SMTP 发信失败", exc)) from exc

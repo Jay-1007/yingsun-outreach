@@ -1,12 +1,13 @@
 {
-  "version": "1.6.10",
+  "version": "1.6.11",
   "platform": "windows-x64",
   "build_date": "2026-12-29",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "修复转介绍误抓下方历史转发引用头邮箱（如把原前台邮箱 hola@casapra.com 误当成新采购邮箱）的 Bug",
-    "分析回信前自动剥离多语种（西/葡/英/德/法/波）Outlook 与 Gmail 历史转发引用块，并在代码层强制排除原联系邮箱与引用头邮箱；仅告知已内部转发但未给新邮箱时不再误触发转介"
+    "大幅提升人工回复与带图册邮件的海外真实送达率：所有 SMTP 邮件强制补齐标准 RFC 5322 Date 时间头（消除 MISSING_DATE 反垃圾扣分）",
+    "修复部分客户来信无 Message-ID 时将内部去重指纹（fp-/local-）误写入 In-Reply-To/References 导致海外邮箱网关拒收或判垃圾的隐藏 Bug",
+    "带 PDF 图册等附件发信时 SMTP 超时放宽至 90 秒、还原洁净原图册文件名（去除 catalog_p1_ 前缀）、强校验 SMTP 部分拒收字典，并对 ≥8MB 大附件在日志给出压缩提醒"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
@@ -15,8 +16,8 @@
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "2bc9332967632110f50620d44eff2e833243284bf2ee431e5e82b6ef5100e9ca",
-    "backend/mailer.py": "9d3adf5c0565712cf0c773893a498e5c24929bd4eea6f5d9c0abfbef1baac04a",
-    "backend/main.py": "58dc3b0988d2c990668d9e77d136142ce89db98d5cc9f3838ee0646042c2776a",
+    "backend/mailer.py": "34ab1e0ae4b4b8365235cbac7f467a00f5157cb0bb4fb6673dee24f16d72ce02",
+    "backend/main.py": "4551ea98c993d4d4714595c0d3e9e91c8f078d9c592df02cb8b1e2d48ec1affe",
     "backend/net_helper.py": "be652d21cdb648c7dd25a3676887939626629f0949a863bbd3ac81837b628aee",
     "backend/scraper.py": "2a1cc0dceb956b897c295ed170ecb35a87ae70e3b000c32f08f1acfc2f92ad2d",
     "backend/updater.py": "1814dcd9be75882661b570359412f0be79a609c49cbc9b4de00057e9ddfd1259",

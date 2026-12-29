@@ -1803,18 +1803,20 @@ async def api_send_manual_reply(
         if not acc:
             raise HTTPException(400, "未找到可用的发信邮箱账号")
 
-        att_paths: List[Path] = []
+        att_paths: List[Any] = []
         att_names: List[str] = []
         seen_att_names = set()
+        total_att_bytes = 0
 
-        # 1. 若勾选了默认产品图册，自动带上（不再与手动上传附件互斥，支持目录 + 报价单同时发出！）
+        # 1. 若勾选了默认产品图册，自动带上并使用洁净原文件名（不再带内部 catalog_p1_ 前缀）
         if use_default_catalog == "1" and prod.get("catalog_pdf_path"):
             cat_p = Path(prod["catalog_pdf_path"])
             if cat_p.exists():
                 cname = prod.get("catalog_pdf_name") or cat_p.name
-                att_paths.append(cat_p)
+                att_paths.append((cat_p, cname))
                 att_names.append(cname)
                 seen_att_names.add(cname.lower())
+                total_att_bytes += cat_p.stat().st_size
 
         # 2. 合并全部手动上传的附件（支持单文件 attachment 与多文件 attachments）
         manual_uploads: List[UploadFile] = []
@@ -1836,9 +1838,10 @@ async def api_send_manual_reply(
             target_p = lead_att_dir / safe_name
             target_p.write_bytes(raw_b)
             if safe_name.lower() not in seen_att_names:
-                att_paths.append(target_p)
+                att_paths.append((target_p, safe_name))
                 att_names.append(safe_name)
                 seen_att_names.add(safe_name.lower())
+                total_att_bytes += len(raw_b)
 
         last_in_sender = ((last_in["sender"] if last_in else "") or "").strip().lower()
         orig_lead_email = (lead.get("email") or "").strip().lower()
@@ -1885,9 +1888,14 @@ async def api_send_manual_reply(
                 (now_str(), lead_id),
             )
         cc_log = f" (抄送: {', '.join(cc_list)})" if cc_list else ""
-        att_log = f" (附: {', '.join(att_names)})" if att_names else ""
+        att_mb = round(total_att_bytes / (1024 * 1024), 2) if total_att_bytes > 0 else 0.0
+        att_log = f" (附: {', '.join(att_names)}，共 {att_mb}MB)" if att_names else ""
         add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}{cc_log}{att_log}", "success")
-        return {"ok": True, "via": acc["email"], "cc": cc_list, "attachments": att_names}
+        size_warn = ""
+        if att_mb >= 8.0:
+            size_warn = f"注意：本次附件合计 {att_mb}MB（Base64 编码后约 {round(att_mb * 1.33, 1)}MB），部分海外中小企邮箱单封上限 10MB，建议将产品图册压缩至 5MB 以内提升送达率！"
+            add_log("附件提醒", size_warn, "warn")
+        return {"ok": True, "via": acc["email"], "cc": cc_list, "attachments": att_names, "attachment_mb": att_mb, "size_warning": size_warn}
 
 
 # ==================== 7. 多邮箱池、系统设置与在线更新 ====================

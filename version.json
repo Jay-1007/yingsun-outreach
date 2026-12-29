@@ -1,17 +1,16 @@
 {
-  "version": "1.6.9",
+  "version": "1.6.10",
   "platform": "windows-x64",
-  "build_date": "2026-12-23",
+  "build_date": "2026-12-29",
   "app_name": "盈顺塑料家居AI拓客",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
-    "修复客户来信因收信瞬间网络波动/超时未翻译成中文、导致右侧中文框原样显示外语的 Bug：不再把外语冒充译文，且首译失败时自动触发轻量兜底补译",
-    "【客户回信】支持自动检测历史未翻译成功的来信，打开会话时 1~2 秒内自动静默补译成简体中文并永久存入数据库",
-    "每条客户来信右上角新增「🔄 重新翻译」按钮，随时可一键重新翻译"
+    "修复转介绍误抓下方历史转发引用头邮箱（如把原前台邮箱 hola@casapra.com 误当成新采购邮箱）的 Bug",
+    "分析回信前自动剥离多语种（西/葡/英/德/法/波）Outlook 与 Gmail 历史转发引用块，并在代码层强制排除原联系邮箱与引用头邮箱；仅告知已内部转发但未给新邮箱时不再误触发转介"
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "35bb6afb1edcb0ad4230d6bda7342f56a08d48fdae1553dabdac92eb393f76f2",
+    "backend/ai_engine.py": "11431a7d4d5599615aba57f96ea1d0b9f8e8f431206b84a1ee7d13c51fc487b2",
     "backend/config.py": "1bd7cebb14db1e217f226ebba5699f6d0025d2bf680f9cbe9ae65b5860fd8f11",
     "backend/crypto_store.py": "695f0f0f2feff321ab57bafd379ccdafb957236afe91a626a2743ccd7edc4370",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",

@@ -901,12 +901,42 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
     return res
 
 
-def _extract_fallback_referral_email(reply_text: str, sender_email: str = "", own_email: str = "") -> str:
-    """代码层兜底：从转介绍来信正文里提取新提供的采购/业务邮箱（排除发信人自己、我方邮箱与无效系统地址）"""
+def _strip_quoted_reply_thread(reply_text: str) -> str:
+    """剥离邮件下方引用的历史回复/转发头（西/葡/英/德/法/波 Outlook & Gmail 引用块），只保留客户本次新写内容"""
     if not reply_text:
         return ""
-    skip = {(sender_email or "").strip().lower(), (own_email or "").strip().lower()}
-    for m in re.finditer(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15}", reply_text):
+    lines = reply_text.splitlines()
+    kept: List[str] = []
+    quote_markers = (
+        re.compile(r"^-{2,}\s*(?:forwarded message|original message|mensaje reenviado|mensagem encaminhada|ursprüngliche nachricht)\s*-{2,}$", re.IGNORECASE),
+        re.compile(r"^(?:de|from|von|od)\s*:\s*.+<[^>]+@[^>]+>", re.IGNORECASE),
+        re.compile(r"^(?:enviado el|enviado em|sent|gesendet|wysłano)\s*:", re.IGNORECASE),
+        re.compile(r"^(?:on .+ wrote:|em .+ escreveu:|el .+ escribió:|am .+ schrieb .+:?|w dniu .+ napisa[lł](?:a)?:?)$", re.IGNORECASE),
+    )
+    for ln in lines:
+        s = ln.strip()
+        if any(pat.match(s) for pat in quote_markers):
+            break
+        kept.append(ln)
+    return "\n".join(kept).strip()
+
+
+def _extract_fallback_referral_email(
+    reply_text: str,
+    sender_email: str = "",
+    own_email: str = "",
+    orig_lead_email: str = "",
+) -> str:
+    """代码层兜底：仅从客户本次新写回复正文（剥离下方转发/引用头）中提取真正新提供的采购邮箱，绝不误抓原联系邮箱或引用头邮箱"""
+    fresh_text = _strip_quoted_reply_thread(reply_text)
+    if not fresh_text:
+        return ""
+    skip = {
+        (sender_email or "").strip().lower(),
+        (own_email or "").strip().lower(),
+        (orig_lead_email or "").strip().lower(),
+    }
+    for m in re.finditer(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,15}", fresh_text):
         em = m.group(0).strip().lower()
         if em in skip or em.endswith(("@yingsunplastics.com", "@yingshunplastics.com")):
             continue
@@ -925,24 +955,27 @@ async def analyze_incoming_reply(
     sender_email: str = "",
 ) -> Dict[str, Any]:
     brand = product.get("brand_name") or product.get("name") or "Yingsun Plastics"
+    orig_lead_email = (lead.get("email") or "").strip().lower()
+    fresh_reply_only = _strip_quoted_reply_thread(reply_text)
     prompt = f"""你是一位拥有 15 年外贸 B2B 跟单转化经验的专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {brand}）预拟最精准的新邮件标题与地道商务正文草稿。
 
 【我方身份与产品】：{brand}（中国源头工厂 / China Direct Factory）· 主营：{product.get('name')} ({product.get('category_en')})
 【核心卖点】：{product.get('selling_points')}
 【客户公司】：{lead.get('company_name')} ({lead.get('country')} · 历史沟通语言：{lead.get('language') or '当地母语'})
-【原联系邮箱（刚才回信的人）】：{sender_email or lead.get('email')}
+【我方最初发信邮箱（老前台/原邮箱，绝不是新采购邮箱！）】：{orig_lead_email}
+【本次回信发件人邮箱】：{sender_email or orig_lead_email}
 【客户最新回信标题】：{reply_subject}
-【客户最新回信原文】：
-{reply_text[:3000]}
+【客户本次新写回复正文（已剥离下方历史引用）】：
+{(fresh_reply_only or reply_text)[:2500]}
 
 意图分类（4选1）：
-- "interested"：索要目录/报价单、询问 MOQ/产品细节或表达合作意向
-- "referral"：对方业务员/客服/同事在信中告知了负责采购/进口/供应商对接的新邮箱或负责人姓名
+- "interested"：索要目录/报价单、询问 MOQ/产品细节、表达合作意向，或仅告知「已帮您内部转发给相关部门」但并未提供新的采购邮箱
+- "referral"：仅当对方在本次新写回复正文中**明确给出了一个新的采购/对接邮箱地址**（绝不能把下方转发头里的老邮箱 {orig_lead_email} 或发件人自己 {sender_email} 当作新邮箱！）
 - "ooo"：自动休假回复
 - "unsubscribe"：明确拒绝或要求退订
 
 【🚨 极其重要的草稿撰写分流规则（绝不能写错对象！）】：
-1. **如果 intent 为 "referral"（客户转介绍了新采购邮箱！）**：
+1. **只有当对方在新回复正文里明确提供了新采购邮箱（`extracted_referral_email` 非空且不等于 {orig_lead_email} 和 {sender_email}）时，才按 "referral" 写给新采购**：
    - 你预拟的 `draft_reply_subject` 和 `draft_reply_foreign` 的**收件对象必须是那位『被引荐的新采购负责人 / 采购部』，绝对不是刚才回信的业务员/客服！**
    - **严禁**称呼刚才回信的业务员名字，**严禁**写「谢谢您帮忙转介绍/请帮忙转交采购」这种对着旧客服说的话！
    - 开头直接礼貌称呼**新采购负责人姓名**（如果来信里提到了，如 José Augusto；若未提姓名则称呼贵司采购部 / Purchasing Team）；
@@ -950,26 +983,52 @@ async def analyze_incoming_reply(
    - 第 2~3 句直接切换为**面向一手采购决策人的直推话术（Buyer Pitch）**：自然亮明我们是**中国源头工厂 {brand}**，直接生产塑料收纳箱、食品密封保鲜盒、塑料垃圾桶等家居塑料品；说明随信附上了最新 PDF 产品目录，点出工厂直供、套叠装柜省海运费、支持混装整柜和贴牌定制的实在优势；最后低门槛询问哪几款贴合贵司渠道，方便为您核算对应型号的 FOB 厂价单。
    - **标题 `draft_reply_subject`**：为这位新采购生成一条全新的干净专业商务标题（3~8 词，**绝不带 `Re:`**，可自然融入「同事引荐 / 采购对接 + 核心产品目录」），与之前给客服求引荐的旧标题彻底区分开！
    - 语言选择：优先跟随客户本次回信所用语言（若来信为英文或新采购联系人明显为外籍英文办公则用英语，否则用地道当地商务母语）。
-2. **如果 intent 为 "interested"（原收件人直接询盘/要目录）**：
-   - 正常直接回复该客户，热情自然附上目录/回应对方具体问题，`draft_reply_subject` 留空字符串即可。
+2. **如果对方只是回复「已帮您内部转发给相关部门」但没提供新邮箱，或者直接询盘/要目录**：
+   - `intent` 填 `"interested"`，`extracted_referral_email` 严格留空 `""`，`draft_reply_subject` 留空 `""`；
+   - 正常礼貌回复当前发件人（例如感谢帮忙内部转交，顺手附上最新 PDF 产品目录方便其一并转给采购同事参考）。
 3. **落款铁律**：落款必须严格签 `{sender_person_name} | {brand}`，严禁签成其他业务员名字！
 
 严格输出 JSON：
 {{
   "intent": "interested 或 referral 或 ooo 或 unsubscribe",
-  "summary_tag": "6~10字中文摘要（如：转介采购邮箱及联系人）",
-  "body_cn": "客户回信全文准确中文翻译",
-  "extracted_referral_email": "若对方提供了新采购/对接邮箱则精准提取该邮箱，否则空字符串",
+  "summary_tag": "6~10字中文摘要（如：转介采购邮箱及联系人 / 已内部转交相关部门）",
+  "body_cn": "客户本次新写回信的准确中文翻译（无需翻译下方历史转发头）",
+  "extracted_referral_email": "仅当对方在本次新写回复正文里明确给出全新采购/对接邮箱时填写，否则严格空字符串",
   "extracted_referral_name": "若对方提到了新采购负责人姓名则提取，否则空字符串",
-  "draft_reply_subject": "当 intent 为 referral 且有新采购邮箱时，生成面向新采购的全新专业商务标题（不带Re:）；其他情况留空字符串",
-  "draft_reply_foreign": "预拟的完整正式外语邮件正文（referral 时必须直接面向新采购决策人写，绝不对着原业务员写；落款签 {sender_person_name} | {brand}）",
+  "draft_reply_subject": "仅当 extracted_referral_email 非空时生成面向新采购的全新专业商务标题（不带Re:）；其他情况留空字符串",
+  "draft_reply_foreign": "预拟的完整正式外语邮件正文（落款签 {sender_person_name} | {brand}）",
   "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
-    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="minimal")
-    if res.get("intent") == "referral" and not (res.get("extracted_referral_email") or "").strip():
-        fb_em = _extract_fallback_referral_email(reply_text, sender_email=sender_email)
+    res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+
+    # 代码层终极防误抓护栏：严禁把原联系邮箱(如 hola@)、当前发件人、我方邮箱或仅出现在下方历史引用头里的邮箱误判成「新采购邮箱」！
+    cur_ref = (res.get("extracted_referral_email") or "").strip().lower()
+    forbidden_refs = {orig_lead_email, (sender_email or "").strip().lower()}
+    fresh_low = fresh_reply_only.lower()
+    if cur_ref:
+        if (
+            cur_ref in forbidden_refs
+            or cur_ref.endswith(("@yingsunplastics.com", "@yingshunplastics.com"))
+            or (fresh_low and cur_ref not in fresh_low)
+        ):
+            cur_ref = ""
+            res["extracted_referral_email"] = ""
+            res["draft_reply_subject"] = ""
+            if res.get("intent") == "referral":
+                res["intent"] = "interested"
+
+    if res.get("intent") == "referral" and not cur_ref:
+        fb_em = _extract_fallback_referral_email(
+            reply_text,
+            sender_email=sender_email,
+            orig_lead_email=orig_lead_email,
+        )
         if fb_em:
             res["extracted_referral_email"] = fb_em
+        else:
+            # 确认对方只是口头说“已转发相关部门”并未给新邮箱 -> 修正为 interested，不触发假转介横幅
+            res["intent"] = "interested"
+            res["draft_reply_subject"] = ""
     return res
 
 

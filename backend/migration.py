@@ -36,22 +36,48 @@ def _extract_basename(raw_path: str) -> str:
     return Path(s).name
 
 
-def _remap_catalog_and_attachment_paths(conn: sqlite3.Connection, uploads_dir: Path, attachments_dir: Path) -> int:
-    """将迁移后的 Windows/旧机绝对路径自动重写为当前工作空间的真实路径"""
+def resolve_catalog_file(raw_path: str, strict: bool = False) -> Optional[Path]:
+    """
+    把数据库里记录的产品图册路径解析成可以安全发送的真实文件，找不到返回 None。
+    只认当前工作空间 uploads 目录内的文件：路径可能来自用户上传的迁移包，绝不能照着它去读服务器上的任意文件！
+    桌面单机版兼容旧安装目录里的历史图册（strict=True 时不放行，用于处理刚导入的数据）。
+    """
+    s = (raw_path or "").strip()
+    if not s:
+        return None
+    uploads = get_uploads_dir().resolve()
+    for cand in (Path(s), uploads / (_extract_basename(s) or "_")):
+        try:
+            real = cand.resolve()
+            if real.is_file() and uploads in real.parents:
+                return real
+        except (OSError, ValueError):
+            continue
+    if not strict and not is_cloud_mode() and Path(s).is_file():
+        return Path(s)
+    return None
+
+
+def _remap_catalog_and_attachment_paths(
+    conn: sqlite3.Connection, uploads_dir: Path, attachments_dir: Path, untrusted_products: bool = False
+) -> int:
+    """
+    将迁移后的 Windows/旧机绝对路径自动重写为当前工作空间的真实路径。
+    untrusted_products=True 表示 products 表来自上传的迁移包：指向 uploads 之外的图册路径一律清空。
+    """
     fixed = 0
     prods = conn.execute("SELECT id, catalog_pdf_path, catalog_pdf_name FROM products").fetchall()
     for p in prods:
         old_path = (p["catalog_pdf_path"] or "").strip()
         if not old_path:
             continue
-        if Path(old_path).exists():
+        real = resolve_catalog_file(old_path, strict=untrusted_products)
+        if real is None and not untrusted_products:
             continue
-        bname = _extract_basename(old_path)
-        if bname:
-            cand = uploads_dir / bname
-            if cand.exists():
-                conn.execute("UPDATE products SET catalog_pdf_path = ? WHERE id = ?", (str(cand), p["id"]))
-                fixed += 1
+        new_path = str(real) if real else ""
+        if new_path != old_path:
+            conn.execute("UPDATE products SET catalog_pdf_path = ? WHERE id = ?", (new_path, p["id"]))
+            fixed += 1
 
     msgs = conn.execute(
         "SELECT id, lead_id, attachments_json FROM messages WHERE attachments_json IS NOT NULL AND attachments_json != '' AND attachments_json != '[]'"
@@ -259,7 +285,9 @@ def import_bundle_replace(zip_bytes: bytes) -> Dict[str, Any]:
         # 补齐最新表结构 & 自动修复 Windows 路径和本地代理
         init_db()
         with get_conn() as conn:
-            fixed_paths = _remap_catalog_and_attachment_paths(conn, uploads_dir, attachments_dir)
+            fixed_paths = _remap_catalog_and_attachment_paths(
+                conn, uploads_dir, attachments_dir, untrusted_products=True
+            )
             proxy_cleaned = _clean_cloud_proxy_if_needed(conn)
             # 防双开撞客：导入完成后自动先设为暂停，提醒用户关闭旧电脑自动运行后再开启云端开关
             conn.execute(

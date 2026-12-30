@@ -11,14 +11,21 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import APP_ROOT, get_local_version_info
+from .config import APP_ROOT, get_local_version_info, is_cloud_mode
 from .database import add_log, get_setting
 from .net_helper import smart_http_request
 
 DEFAULT_MANIFEST_URL = "https://raw.githubusercontent.com/Jay-1007/yingsun-outreach/main/version.json"
 FALLBACK_API_URL = "https://api.github.com/repos/Jay-1007/yingsun-outreach/contents/version.json"
 DEFAULT_ZIP_URL = "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip"
-TRUSTED_UPDATE_HOSTS = {"github.com", "codeload.github.com", "raw.githubusercontent.com", "api.github.com"}
+# 仅信任官方仓库本身：只校验域名是不够的，任何人都能在 github.com 上建自己的仓库
+TRUSTED_UPDATE_PREFIXES = {
+    "github.com": "/jay-1007/yingsun-outreach/",
+    "codeload.github.com": "/jay-1007/yingsun-outreach/",
+    "raw.githubusercontent.com": "/jay-1007/yingsun-outreach/",
+    "api.github.com": "/repos/jay-1007/yingsun-outreach/",
+}
+CLOUD_UPDATE_DISABLED_MSG = "云端版由服务端统一升级，已关闭在线更新"
 
 
 def _version_tuple(v: str) -> Tuple[int, ...]:
@@ -34,10 +41,14 @@ def _version_tuple(v: str) -> Tuple[int, ...]:
 def _is_trusted_https_url(url: str) -> bool:
     try:
         parsed = urlparse(url.strip())
-        if parsed.scheme != "https":
+        if parsed.scheme != "https" or parsed.port not in (None, 443):
             return False
-        host = (parsed.hostname or "").lower()
-        return any(host == th or host.endswith("." + th) for th in TRUSTED_UPDATE_HOSTS)
+        path = (parsed.path or "").lower()
+        # 拒绝 ../ 与百分号编码、反斜杠等绕过写法
+        if ".." in path or "%" in path or "\\" in path:
+            return False
+        prefix = TRUSTED_UPDATE_PREFIXES.get((parsed.hostname or "").lower())
+        return bool(prefix) and path.startswith(prefix)
     except Exception:
         return False
 
@@ -52,7 +63,7 @@ def _sha256_file(path: Path) -> str:
 
 async def _fetch_remote_manifest(manifest_url: str) -> Dict[str, Any]:
     if not _is_trusted_https_url(manifest_url):
-        raise ValueError("更新源必须为受信任的 GitHub HTTPS 地址")
+        raise ValueError("更新源必须为智拓AI 官方 GitHub 仓库的 HTTPS 地址")
 
     headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
     proxy_cfg = get_setting("gemini_proxy", "").strip()
@@ -75,6 +86,13 @@ async def _fetch_remote_manifest(manifest_url: str) -> Dict[str, Any]:
 async def check_for_updates() -> Dict[str, Any]:
     local_info = get_local_version_info()
     current_ver = local_info.get("version", "1.2.4")
+    if is_cloud_mode():
+        return {
+            "has_update": False,
+            "current_version": current_ver,
+            "latest_version": current_ver,
+            "message": CLOUD_UPDATE_DISABLED_MSG,
+        }
 
     manifest_url = get_setting("update_manifest_url", "").strip() or DEFAULT_MANIFEST_URL
 
@@ -102,13 +120,15 @@ async def check_for_updates() -> Dict[str, Any]:
 async def apply_online_update(download_zip_url: str) -> Tuple[bool, str]:
     """
     安全在线升级流程：
-    1. 校验下载源属于可信 HTTPS GitHub 官方域名；
+    1. 云端多租户模式直接拒绝；桌面版校验下载源必须是官方 GitHub 仓库；
     2. 拉取远程 version.json 中的 files_sha256 哈希指纹表；
     3. 在隔离临时目录解压并对每个代码文件逐一校验 SHA-256 指纹 100% 一致后才覆盖应用目录。
     """
+    if is_cloud_mode():
+        return False, CLOUD_UPDATE_DISABLED_MSG
     zip_url = (download_zip_url or DEFAULT_ZIP_URL).strip()
     if not _is_trusted_https_url(zip_url):
-        return False, "安全拦截：拒绝从非官方可信 HTTPS 域名下载更新包"
+        return False, "安全拦截：拒绝从非官方仓库下载更新包"
 
     manifest_url = get_setting("update_manifest_url", "").strip() or DEFAULT_MANIFEST_URL
     try:

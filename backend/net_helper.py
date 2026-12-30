@@ -1,4 +1,6 @@
+import asyncio
 import importlib.util
+import ipaddress
 import os
 import socket
 import ssl
@@ -41,8 +43,7 @@ COMMON_LOCAL_SOCKS_PORTS: Tuple[int, ...] = (
 
 _ssl_ctx_verified: Optional[ssl.SSLContext] = None
 _ssl_ctx_unverified: Optional[ssl.SSLContext] = None
-_cached_good_route: Optional[Tuple[str, Optional[str], bool]] = None
-_cached_route_setting_snapshot: Optional[str] = None
+_cached_good_routes: Dict[str, Tuple[str, Optional[str], bool]] = {}
 
 
 def build_compatible_ssl_context(verify: bool = True) -> ssl.SSLContext:
@@ -81,6 +82,101 @@ def build_compatible_ssl_context(verify: bool = True) -> ssl.SSLContext:
                     pass
         _ssl_ctx_verified = ctx
     return _ssl_ctx_verified
+
+
+# ==================== 云端内网防护（SSRF） ====================
+# 官网抓取、机器人 Webhook、发信/收信服务器地址都由租户自己填写。云端若照单全收，
+# 就能借服务器之手访问只监听本机的服务（trade-os 等）。桌面版跑在用户自己电脑上，且梯子会返回
+# 198.18.x.x 假 IP，因此以下检查只在云端模式生效。
+
+UNSAFE_TARGET_MSG = "安全拦截：不允许访问内网或本机地址"
+
+
+class UnsafeTargetError(httpx.ConnectError):
+    """目标地址解析到内网 / 本机 / 保留网段"""
+
+
+def is_public_ip(ip_text: str) -> bool:
+    try:
+        ip = ipaddress.ip_address((ip_text or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6:
+        # 拆出 IPv6 里内嵌的 IPv4，防止用 ::ffff:127.0.0.1 之类写法绕过
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is None and ip in ipaddress.ip_network("64:ff9b::/96"):
+            embedded = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+        if embedded is not None:
+            return is_public_ip(str(embedded))
+    return ip.is_global and not ip.is_multicast
+
+
+def ensure_public_host(host: str, port: int) -> None:
+    """同步版检查（供 SMTP / IMAP 后台线程使用）：云端模式下主机名解析到非公网地址就拒绝连接"""
+    if not _is_cloud_env():
+        return
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return  # 域名解析失败交给后续真实连接去报错
+    if any(not is_public_ip(info[4][0]) for info in infos):
+        raise UnsafeTargetError(f"{UNSAFE_TARGET_MSG}（{host}）")
+
+
+class PublicOnlyTransport(httpx.AsyncBaseTransport):
+    """
+    只允许连接公网地址的 httpx 传输层。先解析域名并检查，再直接连接检查过的那个 IP，
+    每一次重定向也会重新走这里，因此跳转到内网、检查后再改 DNS 的手法都无效。
+    """
+
+    def __init__(self, verify: Any = True) -> None:
+        self._verify = verify
+        self._inner: Dict[str, httpx.AsyncHTTPTransport] = {}
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError) as exc:
+            raise httpx.ConnectError(f"域名解析失败: {host}", request=request) from exc
+        # IPv4 优先：不少云主机没有 IPv6 出口
+        ips = list(dict.fromkeys(i[4][0] for i in sorted(infos, key=lambda x: x[0] != socket.AF_INET)))
+        public_ips = [ip for ip in ips if is_public_ip(ip)]
+        if not public_ips:
+            raise UnsafeTargetError(f"{UNSAFE_TARGET_MSG}（{host}）", request=request)
+
+        # 按主机名分开连接池，避免同一 CDN IP 上的不同站点复用到错误证书的连接
+        inner = self._inner.get(host)
+        if inner is None:
+            inner = self._inner[host] = httpx.AsyncHTTPTransport(verify=self._verify)
+        extensions = dict(request.extensions)
+        extensions["sni_hostname"] = host
+        last_exc: Optional[Exception] = None
+        for ip in public_ips[:3]:
+            try:
+                return await inner.handle_async_request(
+                    httpx.Request(
+                        request.method,
+                        request.url.copy_with(host=ip),
+                        headers=request.headers,
+                        stream=request.stream,
+                        extensions=extensions,
+                    )
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+    async def aclose(self) -> None:
+        for inner in self._inner.values():
+            await inner.aclose()
+
+
+def public_only_transport(verify: Any = True) -> Optional[httpx.AsyncBaseTransport]:
+    """访问租户填写的网址时传给 httpx.AsyncClient(transport=...)；桌面版返回 None，沿用默认行为"""
+    return PublicOnlyTransport(verify) if _is_cloud_env() else None
 
 
 def normalize_proxy_url(raw: str) -> Optional[str]:
@@ -169,7 +265,9 @@ def _is_local_port_listening(port: int, timeout: float = 0.06) -> bool:
 
 
 def probe_active_local_proxies() -> List[str]:
-    """毫秒级扫描本机 127.0.0.1 正在监听的常见代理端口"""
+    """毫秒级扫描本机 127.0.0.1 正在监听的常见代理端口（云端直连模式直接跳过）"""
+    if os.environ.get("ZHITUO_CLOUD_MODE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return []
     all_ports = sorted(set(COMMON_LOCAL_HTTP_PORTS) | (set(COMMON_LOCAL_SOCKS_PORTS) if HAS_SOCKSIO else set()))
     open_ports = {p for p in all_ports if _is_local_port_listening(p)}
     if not open_ports:
@@ -191,21 +289,20 @@ def probe_active_local_proxies() -> List[str]:
 
 
 def reset_cached_route() -> None:
-    global _cached_good_route
-    _cached_good_route = None
+    _cached_good_routes.clear()
+
+
+def _is_cloud_env() -> bool:
+    return os.environ.get("ZHITUO_CLOUD_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _build_route_candidates(proxy_setting: str) -> List[Tuple[str, Optional[str], bool]]:
     """
     生成有序的网络尝试路线列表：[(路线描述, proxy_url或None, verify_ssl), ...]
     全部采用 trust_env=False 显式接管代理控制权，避免被失效注册表或脏环境变量卡死。
+    按 proxy_setting 分槽缓存最优路线，多租户不同代理配置并发请求互不干扰。
     """
-    global _cached_good_route, _cached_route_setting_snapshot
     clean_setting = (proxy_setting or "").strip()
-    if _cached_route_setting_snapshot != clean_setting:
-        _cached_good_route = None
-        _cached_route_setting_snapshot = clean_setting
-
     norm = normalize_proxy_url(clean_setting)
     routes: List[Tuple[str, Optional[str], bool]] = []
 
@@ -223,9 +320,15 @@ def _build_route_candidates(proxy_setting: str) -> List[Tuple[str, Optional[str]
         _add(f"指定代理 ({norm})", norm, True)
         return routes
 
+    # 云端模式留空/auto 时直接走云端直连，绝不扫描宿主机端口或受宿主环境变量干扰
+    if _is_cloud_env():
+        _add("云端直连", None, True)
+        return routes
+
     # 智能自动模式 (auto)
-    if _cached_good_route is not None:
-        _add(_cached_good_route[0], _cached_good_route[1], _cached_good_route[2])
+    cached_route = _cached_good_routes.get(clean_setting)
+    if cached_route is not None:
+        _add(cached_route[0], cached_route[1], cached_route[2])
 
     sys_p = detect_system_proxy()
     local_active = probe_active_local_proxies()
@@ -286,12 +389,19 @@ async def smart_http_request(
     """
     带自动代理探活、失效系统代理旁路与 OpenSSL 3 兼容的 HTTP 请求器。
     """
-    global _cached_good_route
+    cache_key = (proxy_setting or "").strip()
     routes = _build_route_candidates(proxy_setting)
     route_errors: List[str] = []
 
     follow_redir = bool(kwargs.pop("follow_redirects", True))
     for idx, (label, p_url, verify_flag) in enumerate(routes):
+        if p_url and _is_cloud_env():
+            # 云端租户若填了本机或内网代理（常见于从电脑版照抄 127.0.0.1:7897），改走云端直连，不去碰服务器自己的端口
+            try:
+                p_parsed = httpx.URL(p_url)
+                await asyncio.to_thread(ensure_public_host, p_parsed.host, p_parsed.port or 80)
+            except (UnsafeTargetError, httpx.InvalidURL):
+                label, p_url = "云端直连", None
         # 首个候选给足 10s 连接超时，后续备选探活通道采用 4.5s 快速连接超时防卡顿
         conn_timeout = min(10.0, timeout) if idx == 0 else min(4.5, timeout)
         t_cfg = httpx.Timeout(timeout, connect=conn_timeout)
@@ -309,9 +419,10 @@ async def smart_http_request(
                 ) as client:
                     resp = await client.request(method, url, **kwargs)
 
-                prev_cached = _cached_good_route
-                _cached_good_route = (label, p_url, v_mode)
-                if idx > 0 and prev_cached != _cached_good_route and callable(on_route_healed):
+                prev_cached = _cached_good_routes.get(cache_key)
+                new_cached = (label, p_url, v_mode)
+                _cached_good_routes[cache_key] = new_cached
+                if idx > 0 and prev_cached != new_cached and callable(on_route_healed):
                     try:
                         on_route_healed(label)
                     except Exception:
@@ -325,8 +436,9 @@ async def smart_http_request(
 
                 err_desc = f"{label} -> {format_net_exception(exc)}"
                 route_errors.append(err_desc)
-                if _cached_good_route and _cached_good_route[1] == p_url:
-                    _cached_good_route = None
+                cur_cached = _cached_good_routes.get(cache_key)
+                if cur_cached and cur_cached[1] == p_url:
+                    _cached_good_routes.pop(cache_key, None)
 
                 # 若不是连接建立层面的错误（例如已经是 60s ReadTimeout），不再轮询其它端口直接抛出
                 if not _is_connection_level_error(exc):
@@ -374,8 +486,9 @@ async def diagnose_gemini_connection(
             json=payload,
         )
         latency_ms = int((time.monotonic() - t0) * 1000)
-        used_label = _cached_good_route[0] if _cached_good_route else "默认通道"
-        used_proxy = _cached_good_route[1] if _cached_good_route else None
+        cached_used = _cached_good_routes.get((proxy_setting or "").strip())
+        used_label = cached_used[0] if cached_used else "默认通道"
+        used_proxy = cached_used[1] if cached_used else None
 
         if resp.status_code == 200:
             return {

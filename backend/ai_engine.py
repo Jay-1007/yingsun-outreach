@@ -357,8 +357,8 @@ async def call_gemini_parts_json(
                         timeout=90.0,
                         json=req_payload,
                         on_route_healed=lambda route_lbl: add_log(
-                            "网络自愈",
-                            f"默认通道连接谷歌受阻，已自动切换至【{route_lbl}】恢复正常通信",
+                            "网络恢复",
+                            f"连不上谷歌，已改走{route_lbl}",
                             "success",
                         ),
                     )
@@ -401,13 +401,13 @@ async def call_gemini_parts_json(
                     if "PerDay" in body or "per day" in body.lower() or "daily" in body.lower():
                         ws_quota[model_name] = today
                         errors.append(f"{model_name} 今日免费额度已用完")
-                        add_log("AI引擎", f"{model_name} 今日免费额度已用完，已按设定暂停等待明天恢复（不切换 3.8-flash）", "warn")
+                        add_log("AI引擎", f"{model_name} 今日免费额度已用完，明天自动恢复", "warn")
                         break
                     wait_s = 5.0 if skip_rate_limit else min(60.0, 20.0 * (attempt + 1))
                     errors.append(f"{model_name} 每分钟限速 (429)，等待 {int(wait_s)} 秒后重试")
                     if attempt + 1 < max_attempts:
                         if not skip_rate_limit:
-                            add_log("AI引擎", f"{model_name} 触发每分钟限速 (429)，等待 {int(wait_s)} 秒后继续重试主模型", "warn")
+                            add_log("AI引擎", f"{model_name} 请求太快被限速，{int(wait_s)} 秒后重试", "warn")
                         await asyncio.sleep(wait_s)
                     continue
 
@@ -416,7 +416,7 @@ async def call_gemini_parts_json(
                     errors.append(f"{model_name} 谷歌服务繁忙 ({resp.status_code})")
                     if attempt + 1 < max_attempts:
                         if not skip_rate_limit:
-                            add_log("AI引擎", f"{model_name} 谷歌接口瞬时繁忙 ({resp.status_code})，等待 {int(wait_s)} 秒后继续重试（不切换 3.8-flash）", "warn")
+                            add_log("AI引擎", f"谷歌接口繁忙（{resp.status_code}），{int(wait_s)} 秒后重试", "warn")
                         await asyncio.sleep(wait_s)
                     continue
 
@@ -430,14 +430,14 @@ async def call_gemini_parts_json(
                         if resp.status_code == 402
                         else f"API Key 无效或权限受限 (HTTP {resp.status_code})"
                     )
-                    reason_str = f"{model_name} {msg_cn}，已自动熔断暂停后台任务以防无效刷接口"
+                    reason_str = f"{model_name} {msg_cn}，已暂停自动运行"
                     _fatal_billing_block_until_map[ws_k] = time.monotonic() + 1800.0
                     _fatal_billing_reason_map[ws_k] = reason_str
                     if not skip_rate_limit:
                         update_settings({"autopilot_enabled": "0"})
                         add_log(
-                            "账单熔断",
-                            f"{model_name} 返回 {msg_cn}！已自动暂停后台运行防止继续刷接口，请检查 Google AI Studio 结算/余额后再点保存或开启运行",
+                            "AI 暂停",
+                            f"{model_name} {msg_cn}。自动运行已暂停，请到 Google AI Studio 检查账单和余额，再重新开启",
                             "warn",
                         )
                     raise RuntimeError(reason_str)
@@ -969,8 +969,16 @@ async def analyze_incoming_reply(
     reply_text: str,
     sender_person_name: str = "Jay",
     sender_email: str = "",
+    maybe_auto_ack: bool = False,
 ) -> Dict[str, Any]:
     brand = product.get("brand_name") or product.get("name") or "China Direct Factory"
+    # 仅当邮件特征像系统回执时才多给一个选项，正常来信绝不可能被归为自动回执
+    auto_ack_option = (
+        '\n- "auto_ack"：系统自动发出的收件确认、工单编号通知或营销群发，全文没有真人针对我方来信写的内容。'
+        "本邮件带有自动发送特征，请仔细辨别：客服系统转发的真人答复也有同样特征，只要出现任何真人写的询问、要求或答复，就不要选它"
+        if maybe_auto_ack
+        else ""
+    )
     orig_lead_email = (lead.get("email") or "").strip().lower()
     fresh_reply_only = _strip_quoted_reply_thread(reply_text)
     prompt = f"""你是一位拥有 15 年外贸 B2B 跟单转化经验的专家。请分析海外客户回信意图、翻译成中文，并用我方对应业务员身份（{sender_person_name} | {brand}）预拟最精准的新邮件标题与地道商务正文草稿。
@@ -984,11 +992,11 @@ async def analyze_incoming_reply(
 【客户本次新写回复正文（已剥离下方历史引用）】：
 {(fresh_reply_only or reply_text)[:2500]}
 
-意图分类（4选1）：
+意图分类（{5 if maybe_auto_ack else 4}选1）：
 - "interested"：索要目录/报价单、询问 MOQ/产品细节、表达合作意向，或仅告知「已帮您内部转发给相关部门」但并未提供新的采购邮箱
 - "referral"：仅当对方在本次新写回复正文中**明确给出了一个新的采购/对接邮箱地址**（绝不能把下方转发头里的老邮箱 {orig_lead_email} 或发件人自己 {sender_email} 当作新邮箱！）
 - "ooo"：自动休假回复
-- "unsubscribe"：明确拒绝或要求退订
+- "unsubscribe"：明确拒绝或要求退订{auto_ack_option}
 
 【🚨 极其重要的草稿撰写分流规则（绝不能写错对象！）】：
 1. **只有当对方在新回复正文里明确提供了新采购邮箱（`extracted_referral_email` 非空且不等于 {orig_lead_email} 和 {sender_email}）时，才按 "referral" 写给新采购**：
@@ -1006,7 +1014,7 @@ async def analyze_incoming_reply(
 
 严格输出 JSON：
 {{
-  "intent": "interested 或 referral 或 ooo 或 unsubscribe",
+  "intent": "interested 或 referral 或 ooo 或 unsubscribe{' 或 auto_ack' if maybe_auto_ack else ''}",
   "summary_tag": "6~10字中文摘要（如：转介采购邮箱及联系人 / 已内部转交相关部门）",
   "body_cn": "客户本次新写回信的准确中文翻译（无需翻译下方历史转发头）",
   "extracted_referral_email": "仅当对方在本次新写回复正文里明确给出全新采购/对接邮箱时填写，否则严格空字符串",
@@ -1016,6 +1024,8 @@ async def analyze_incoming_reply(
   "draft_reply_cn": "上述回复草稿的完整准确中文对照翻译（供我方业务员直接核对意思）"
 }}"""
     res = await call_gemini_json(prompt, temperature=0.3, thinking_level="low")
+    if res.get("intent") == "auto_ack" and not maybe_auto_ack:
+        res["intent"] = "interested"
 
     # 代码层终极防误抓护栏：严禁把原联系邮箱(如 hola@)、当前发件人、我方邮箱或仅出现在下方历史引用头里的邮箱误判成「新采购邮箱」！
     cur_ref = (res.get("extracted_referral_email") or "").strip().lower()

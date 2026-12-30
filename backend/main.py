@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import mimetypes
@@ -14,8 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
@@ -32,18 +35,21 @@ from .ai_engine import (
     translate_foreign_to_chinese,
 )
 from .auth import (
+    ADMIN_ROLES,
     COOKIE_NAME,
     SESSION_TTL_SECONDS,
     admin_delete_user,
     admin_reset_password,
+    admin_toggle_company,
     admin_toggle_user,
-    admin_update_user_group,
+    admin_update_company_quota,
     authenticate_user,
     change_own_password,
     check_rate_limit,
     clear_login_failures,
+    create_company_account,
     create_session_token,
-    create_user,
+    create_sub_account,
     init_auth_db,
     list_active_workspace_ids,
     list_users,
@@ -79,21 +85,32 @@ from .database import (
     update_settings,
 )
 from .mailer import (
+    SendUncertainError,
+    claim_lead_send,
     clean_app_password,
+    clear_account_cooldown,
+    customer_send_window,
     derive_sender_person_from_email,
     extract_custom_sender_domain,
+    mark_lead_transmitting,
     parse_email_address_list,
+    record_lead_sent,
+    release_lead_send,
     render_account_placeholders,
     reset_daily_counters_if_needed,
     send_email_via_account,
     send_webhook_notification,
     verify_mail_account,
 )
-from .migration import create_export_bundle_zip, import_bundle_merge, import_bundle_replace
+from .migration import create_export_bundle_zip, import_bundle_merge, import_bundle_replace, resolve_catalog_file
 from .net_helper import diagnose_gemini_connection, reset_cached_route
 from .scraper import get_invalid_email_reason
 from .updater import apply_online_update, check_for_updates
 from .worker import worker
+
+
+# 退信客户的唯一判断口径，统计数字与列表筛选共用
+_BOUNCED_SQL = "(l.grade_reason LIKE '%系统退信%' OR l.id IN (SELECT lead_id FROM messages WHERE intent = 'bounce'))"
 
 
 def _need_reply_sql(alias: str = "leads") -> str:
@@ -101,8 +118,29 @@ def _need_reply_sql(alias: str = "leads") -> str:
     return (
         f"{alias}.status = 'replied' AND COALESCE({alias}.reply_handled, 0) = 0 "
         f"AND COALESCE((SELECT msg.direction FROM messages msg WHERE msg.lead_id = {alias}.id "
-        f"AND COALESCE(msg.intent, '') NOT IN ('bounce', 'auto_ack') ORDER BY msg.id DESC LIMIT 1), 'inbound') = 'inbound'"
+        f"AND COALESCE(msg.intent, '') NOT IN ('bounce', 'auto_ack', 'verify', 'verify_done', 'verify_reply') ORDER BY msg.id DESC LIMIT 1), 'inbound') = 'inbound'"
     )
+
+
+# 尚未处理的「真人验证」来信。旧版把它们误归成了休假回复或自动回执，所以同时按标题里的 verify#编号 认，历史来信也能显示出来
+_IS_VERIFY_SQL = "({a}.direction = 'inbound' AND COALESCE({a}.intent, '') != 'verify_done' AND ({a}.intent = 'verify' OR {a}.subject LIKE '%verify#%'))"
+# 每位客户只取最新一封（旧编号已失效）；之后客户本人已经回信的，说明信已送达，不用再验证
+_PENDING_VERIFY_FROM = f"""
+    FROM messages v
+    JOIN leads l ON l.id = v.lead_id
+    LEFT JOIN mail_accounts ma ON ma.id = v.account_id
+    WHERE {_IS_VERIFY_SQL.format(a='v')}
+      AND l.status != 'blacklisted'
+      AND NOT EXISTS (
+          SELECT 1 FROM messages n WHERE n.lead_id = v.lead_id AND n.id > v.id AND n.direction = 'inbound'
+            AND ({_IS_VERIFY_SQL.format(a='n')}
+                 OR COALESCE(n.intent, '') NOT IN ('bounce', 'auto_ack', 'ooo', 'verify', 'verify_done'))
+      )
+"""
+
+
+def _count_pending_verify(conn) -> int:
+    return int(conn.execute(f"SELECT COUNT(*) AS c {_PENDING_VERIFY_FROM}").fetchone()["c"])
 
 
 _last_ui_ping_ts: float = 0.0
@@ -172,10 +210,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="智拓AI — 全球外贸智能拓客系统", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=400, compresslevel=6)
 
 FRONTEND_DIR = APP_ROOT / "frontend"
 
 _PUBLIC_API_PATHS = {"/api/auth/me", "/api/auth/login", "/api/auth/logout", "/api/ping"}
+_initialized_workspaces: set = set()
+
+
+def _ensure_ws_initialized(ws_id: str) -> None:
+    if ws_id not in _initialized_workspaces:
+        init_db()
+        _initialized_workspaces.add(ws_id)
 
 
 def _extract_request_token(request: Request) -> str:
@@ -207,12 +253,12 @@ async def cloud_auth_and_workspace_middleware(request: Request, call_next):
     user = verify_session_token(_extract_request_token(request))
     if not user:
         return JSONResponse({"detail": "登录已失效，请重新登录智拓AI账号"}, status_code=401)
-    if path.startswith("/api/admin/") and user.get("role") != "admin":
-        return JSONResponse({"detail": "仅超级管理员有权管理账号"}, status_code=403)
+    if path.startswith("/api/admin/") and user.get("role") not in ADMIN_ROLES:
+        return JSONResponse({"detail": "当前子账号无权访问管理后台"}, status_code=403)
 
     request.state.user = user
     with workspace_context(user["workspace_id"]):
-        init_db()
+        _ensure_ws_initialized(user["workspace_id"])
         return await call_next(request)
 
 
@@ -337,23 +383,35 @@ class ChangePasswordReq(BaseModel):
     new_password: str
 
 
-class AdminCreateUserReq(BaseModel):
+class AdminCreateSubUserReq(BaseModel):
     username: str
     password: str
     display_name: str = ""
-    role: str = "user"
-    workspace_mode: str = "isolated"  # isolated=独立数据空间 / shared=共享同一空间
+    workspace_mode: str = "isolated"  # isolated=独立业务员空间 / shared=共享同一空间
     shared_workspace_id: str = ""
     workspace_label: str = ""
-    company_group: str = ""
+    target_company: str = ""
+
+
+class AdminCreateCompanyReq(BaseModel):
+    username: str
+    password: str
+    company_name: str
+    display_name: str = ""
+    max_sub_accounts: int = 5
 
 
 class AdminResetPasswordReq(BaseModel):
     new_password: str
 
 
-class AdminUpdateGroupReq(BaseModel):
-    company_group: str = ""
+class AdminToggleCompanyReq(BaseModel):
+    company_name: str
+    enabled: int = 0
+
+
+class AdminUpdateQuotaReq(BaseModel):
+    max_sub_accounts: int = 5
 
 
 # ==================== 0. 云端账号认证、子账号管理与一键数据迁移 ====================
@@ -453,39 +511,74 @@ async def api_auth_change_password(req: ChangePasswordReq, request: Request, res
 
 
 @app.get("/api/admin/users")
-async def api_admin_list_users():
+async def api_admin_list_users(request: Request):
     if not is_cloud_mode():
-        return {"users": [], "workspaces": []}
-    users = list_users()
+        return {"users": [], "workspaces": [], "companies": []}
+    me = getattr(request.state, "user", None) or {}
+    if me.get("role") == "super_admin":
+        users = list_users()
+    else:
+        users = list_users(company_filter=me.get("company_group") or "")
+
     ws_map: Dict[str, Dict[str, Any]] = {}
+    comp_map: Dict[str, Dict[str, Any]] = {}
     for u in users:
         wid = u["workspace_id"]
+        comp = u.get("company_group") or "未分配公司"
         if wid not in ws_map:
             ws_map[wid] = {
                 "workspace_id": wid,
                 "workspace_label": u.get("workspace_label") or wid,
+                "company_group": comp,
                 "member_count": 0,
             }
         ws_map[wid]["member_count"] += 1
-    return {"users": users, "workspaces": list(ws_map.values())}
+
+        if comp not in comp_map:
+            comp_map[comp] = {
+                "company_name": comp,
+                "boss_username": "",
+                "boss_display_name": "",
+                "boss_role": "",
+                "max_sub_accounts": 0,
+                "sub_count": 0,
+                "enabled_count": 0,
+                "total_count": 0,
+                "created_at": u.get("created_at") or "",
+            }
+        comp_map[comp]["total_count"] += 1
+        if u["enabled"]:
+            comp_map[comp]["enabled_count"] += 1
+        if u["role"] in ("super_admin", "company_admin"):
+            comp_map[comp]["boss_username"] = u["username"]
+            comp_map[comp]["boss_display_name"] = u["display_name"]
+            comp_map[comp]["boss_role"] = u["role"]
+            comp_map[comp]["max_sub_accounts"] = int(u.get("max_sub_accounts") or 0)
+        else:
+            comp_map[comp]["sub_count"] += 1
+
+    return {
+        "users": users,
+        "workspaces": list(ws_map.values()),
+        "companies": list(comp_map.values()),
+    }
 
 
-@app.post("/api/admin/users")
-async def api_admin_create_user(req: AdminCreateUserReq, request: Request):
+@app.post("/api/admin/companies")
+async def api_admin_create_company(req: AdminCreateCompanyReq, request: Request):
+    """平台总控专属：为外部新工厂/新企业开通独立【工厂总账号】"""
     if not is_cloud_mode():
-        raise HTTPException(400, "仅云端多租户模式支持开通子账号")
+        raise HTTPException(400, "仅云端多租户模式支持开通新工厂账号")
     me = getattr(request.state, "user", None) or {}
-    shared_ws = (req.shared_workspace_id or "").strip() or me.get("workspace_id", "")
+    if me.get("role") != "super_admin":
+        raise HTTPException(403, "仅平台总控有权开通新工厂总账号")
     try:
-        created = create_user(
+        created = create_company_account(
             username=req.username,
             password=req.password,
+            company_name=req.company_name,
             display_name=req.display_name,
-            role=req.role,
-            workspace_mode=req.workspace_mode,
-            shared_workspace_id=shared_ws,
-            workspace_label=req.workspace_label,
-            company_group=req.company_group,
+            max_sub_accounts=req.max_sub_accounts,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -494,22 +587,67 @@ async def api_admin_create_user(req: AdminCreateUserReq, request: Request):
     return {"ok": True, "user": created}
 
 
-@app.post("/api/admin/users/{username}/group")
-async def api_admin_update_group(username: str, req: AdminUpdateGroupReq):
+@app.post("/api/admin/companies/toggle")
+async def api_admin_toggle_company(req: AdminToggleCompanyReq, request: Request):
+    me = getattr(request.state, "user", None) or {}
     try:
-        admin_update_user_group(username, req.company_group)
+        affected = admin_toggle_company(me, req.company_name, req.enabled)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return {"ok": True, "company_group": (req.company_group or "").strip()}
+    return {"ok": True, "affected": affected, "enabled": req.enabled}
+
+
+@app.post("/api/admin/companies/{username}/quota")
+async def api_admin_update_company_quota(username: str, req: AdminUpdateQuotaReq, request: Request):
+    me = getattr(request.state, "user", None) or {}
+    try:
+        q = admin_update_company_quota(me, username, req.max_sub_accounts)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "max_sub_accounts": q}
+
+
+@app.post("/api/admin/users")
+async def api_admin_create_sub_user(req: AdminCreateSubUserReq, request: Request):
+    """在公司总账号名下开通【本公司业务员子账号】（自动绑定公司名称与隐形防撞单）"""
+    if not is_cloud_mode():
+        raise HTTPException(400, "仅云端多租户模式支持开通子账号")
+    me = getattr(request.state, "user", None) or {}
+    try:
+        created = create_sub_account(
+            operator=me,
+            username=req.username,
+            password=req.password,
+            display_name=req.display_name,
+            workspace_mode=req.workspace_mode,
+            shared_workspace_id=req.shared_workspace_id,
+            workspace_label=req.workspace_label,
+            target_company=req.target_company,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    with workspace_context(created["workspace_id"]):
+        init_db()
+    return {"ok": True, "user": created}
 
 
 @app.get("/api/admin/overview_stats")
-async def api_admin_overview_stats():
-    """超级管理员专属：老板团队业绩监管视图（仅汇总各独立空间的关键KPI，业务员间依然100%隔离隐私）"""
+async def api_admin_overview_stats(request: Request, company: str = Query("")):
+    """老板业绩监管视图：平台总控可看全平台或按公司筛选；工厂总账号严格仅看自己公司名下成员业绩"""
     if not is_cloud_mode():
-        return {"summary": {}, "workspaces": []}
+        return {"summary": {}, "workspaces": [], "companies": []}
 
-    users = list_users()
+    me = getattr(request.state, "user", None) or {}
+    if me.get("role") == "super_admin":
+        all_users = list_users()
+        all_companies = sorted({(u.get("company_group") or "").strip() for u in all_users if (u.get("company_group") or "").strip()})
+        clean_comp = (company or "").strip()
+        users = [u for u in all_users if (u.get("company_group") or "").strip() == clean_comp] if clean_comp else all_users
+    else:
+        my_comp = (me.get("company_group") or "").strip()
+        users = list_users(company_filter=my_comp)
+        all_companies = [my_comp] if my_comp else []
+
     ws_groups: Dict[str, Dict[str, Any]] = {}
     for u in users:
         wid = u["workspace_id"]
@@ -587,7 +725,7 @@ async def api_admin_overview_stats():
                     f"SELECT COUNT(*) AS c FROM leads WHERE {_need_reply_sql('leads')}"
                 ).fetchone()["c"]
                 bounced_total = conn.execute(
-                    "SELECT COUNT(*) AS c FROM leads WHERE status = 'bounced'"
+                    f"SELECT COUNT(*) AS c FROM leads l WHERE {_BOUNCED_SQL}"
                 ).fetchone()["c"]
                 top_countries = [
                     r["country"]
@@ -630,13 +768,14 @@ async def api_admin_overview_stats():
         totals["pending_replies"] += item["pending_replies"]
         totals["bounced_total"] += item["bounced_total"]
 
-    return {"summary": totals, "workspaces": rows_out}
+    return {"summary": totals, "workspaces": rows_out, "companies": all_companies}
 
 
 @app.post("/api/admin/users/{username}/reset_password")
-async def api_admin_reset_password(username: str, req: AdminResetPasswordReq):
+async def api_admin_reset_password(username: str, req: AdminResetPasswordReq, request: Request):
+    me = getattr(request.state, "user", None) or {}
     try:
-        admin_reset_password(username, req.new_password)
+        admin_reset_password(me, username, req.new_password)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"ok": True}
@@ -646,7 +785,7 @@ async def api_admin_reset_password(username: str, req: AdminResetPasswordReq):
 async def api_admin_toggle_user(username: str, request: Request):
     me = getattr(request.state, "user", None) or {}
     try:
-        new_val = admin_toggle_user(username, me.get("username", ""))
+        new_val = admin_toggle_user(me, username)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"ok": True, "enabled": new_val}
@@ -656,7 +795,7 @@ async def api_admin_toggle_user(username: str, request: Request):
 async def api_admin_delete_user(username: str, request: Request):
     me = getattr(request.state, "user", None) or {}
     try:
-        admin_delete_user(username, me.get("username", ""))
+        admin_delete_user(me, username)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"ok": True}
@@ -694,6 +833,10 @@ async def api_import_data_bundle(
             result = import_bundle_merge(raw)
         else:
             result = import_bundle_replace(raw)
+        cur_ws = get_current_workspace()
+        if cur_ws:
+            _initialized_workspaces.discard(cur_ws)
+            _ensure_ws_initialized(cur_ws)
         reset_cached_route()
         reset_billing_circuit_breaker()
         return {"ok": True, **result}
@@ -731,11 +874,47 @@ async def api_window_closed():
 
 
 @app.get("/api/overview")
-async def api_overview():
+async def api_overview(request: Request, response: Response):
     _touch_ui_heartbeat()
     reset_daily_counters_if_needed()
     active_prod = get_active_product()
     pid = active_prod.get("id", 1)
+    ver = get_local_version_info()
+
+    # 快速增量版本指纹：若云端状态与客户端缓存完全一致，直接返回 304 Not Modified（0 字节正文，省流量秒响应！）
+    with get_conn() as conn:
+        fp_row = conn.execute(
+            """
+            SELECT
+                (SELECT COALESCE(MAX(id), 0) FROM activity_logs) AS max_log_id,
+                (SELECT COUNT(*) FROM leads WHERE product_id = ?) AS l_cnt,
+                (SELECT COALESCE(MAX(id), 0) FROM leads WHERE product_id = ?) AS l_max,
+                (SELECT COUNT(*) FROM leads WHERE product_id = ? AND status = 'queued') AS q_cnt,
+                (SELECT COUNT(*) FROM leads WHERE status = 'replied') AS r_cnt,
+                (SELECT COUNT(*) FROM leads WHERE status = 'replied' AND COALESCE(reply_handled, 0) = 0) AS rh_cnt,
+                (SELECT COUNT(*) FROM messages) AS m_cnt,
+                (SELECT COALESCE(MAX(id), 0) FROM messages) AS m_max,
+                (SELECT COALESCE(SUM(sent_today), 0) || ':' || COALESCE(SUM(daily_limit), 0) || ':' || COUNT(*) || ':' || COALESCE(GROUP_CONCAT(status_note), '') FROM mail_accounts WHERE enabled = 1) AS acc_fp,
+                (SELECT COALESCE(value, '0') FROM settings WHERE key = 'autopilot_enabled') AS auto_fp,
+                (SELECT COALESCE(value, '') FROM settings WHERE key = 'primary_model') AS model_fp,
+                (SELECT COALESCE(value, '') FROM settings WHERE key = 'serper_blocked_until') AS serper_fp,
+                (SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(MAX(status), '') FROM search_tasks WHERE product_id = ?) AS task_fp
+            """,
+            (pid, pid, pid, pid),
+        ).fetchone()
+        pending_verify = _count_pending_verify(conn)
+    fp_raw = (
+        f"{ver.get('version','')}|{pid}|{today_str()}|{worker.current_stage}|"
+        f"{fp_row['max_log_id']}|{fp_row['l_cnt']}|{fp_row['l_max']}|{fp_row['q_cnt']}|"
+        f"{fp_row['r_cnt']}|{fp_row['rh_cnt']}|{fp_row['m_cnt']}|{fp_row['m_max']}|"
+        f"{fp_row['acc_fp']}|{fp_row['auto_fp']}|{fp_row['model_fp']}|{fp_row['task_fp']}|{fp_row['serper_fp']}|{pending_verify}|"
+        f"{active_prod.get('name','')}|{active_prod.get('catalog_pdf_name','')}|{get_setting('respect_timezone', '1')}"
+    )
+    etag = '"' + hashlib.md5(fp_raw.encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-cache"
 
     with get_conn() as conn:
         products = rows_to_list(
@@ -811,6 +990,28 @@ async def api_overview():
         logs = rows_to_list(
             conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT 30").fetchall()
         )
+        recent_replies = rows_to_list(
+            conn.execute(
+                f"""
+                SELECT l.id, l.company_name, l.country, l.reply_intent, l.replied_at,
+                       (CASE WHEN {_need_reply_sql('l')} THEN 1 ELSE 0 END) AS need_reply
+                FROM leads l WHERE l.status = 'replied'
+                ORDER BY need_reply DESC, l.replied_at DESC, l.id DESC LIMIT 4
+                """
+            ).fetchall()
+        )
+        queued_rows = conn.execute(
+            "SELECT country, COUNT(*) AS c FROM leads WHERE product_id = ? AND status = 'queued' GROUP BY country",
+            (pid,),
+        ).fetchall()
+
+    # 首页「发信时段」：待发客户最多的 4 个国家；同一国家的中外文写法合并计数，时区未知的不显示
+    windows: Dict[str, Dict[str, Any]] = {}
+    for r in queued_rows:
+        win = customer_send_window(r["country"])
+        if win:
+            windows.setdefault(win["country"], {**win, "queued": 0})["queued"] += int(r["c"])
+    send_windows = sorted(windows.values(), key=lambda w: -w["queued"])[:4]
 
     enabled_accs = [a for a in accounts if a["enabled"] == 1 and a["product_id"] in (0, pid)]
     sent_today_sum = sum(int(a["sent_today"] or 0) for a in enabled_accs)
@@ -820,14 +1021,16 @@ async def api_overview():
     ver = get_local_version_info()
 
     return {
-        "version": ver.get("version", "1.7.2"),
+        "version": ver.get("version", "1.7.3"),
         "cloud_mode": is_cloud_mode(),
+        "user": getattr(request.state, "user", None),
         "data_dir": str(get_data_dir()),
         "autopilot_enabled": settings.get("autopilot_enabled") == "1",
         "worker_stage": worker.current_stage,
         "primary_model": settings.get("primary_model", "gemini-4-hydrogen"),
         "has_gemini_key": bool(settings.get("gemini_api_key", "").strip()),
         "has_serper_key": bool(settings.get("serper_api_key", "").strip()),
+        "serper_blocked_note": settings.get("serper_blocked_note", "") if now_str() < settings.get("serper_blocked_until", "") else "",
         "active_product": active_prod,
         "active_task": row_to_dict(active_task_row) if active_task_row else None,
         "pending_analyze_cnt": int(pending_analyze_cnt or 0),
@@ -848,10 +1051,14 @@ async def api_overview():
             "replied_total": replied_total,
             "pending_replies": pending_replies,
             "unread_replies": unread_replies,
+            "pending_verify": pending_verify,
             "sent_logs_total": sent_logs_total,
         },
         "accounts": accounts,
         "logs": logs,
+        "recent_replies": recent_replies,
+        "send_windows": send_windows,
+        "respect_timezone": settings.get("respect_timezone", "1") == "1",
     }
 
 
@@ -1101,9 +1308,9 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
 
     # 3. 按客户等级 & 话术策略对比
     strategy_defs = [
-        ("direct_pitch", "A级 · 一手采购直推目录"),
-        ("referral_ask", "B级 · 销售/同事 3 句话求引荐"),
-        ("general_route", "公用总机邮箱请求转交"),
+        ("direct_pitch", "A 级：直接介绍产品目录"),
+        ("referral_ask", "B 级：请同事引荐采购"),
+        ("general_route", "公用邮箱：请求转给采购"),
     ]
     strat_map: Dict[str, Dict[str, Any]] = {
         k: {
@@ -1168,25 +1375,26 @@ async def api_analytics(days: int = Query(0, ge=0, le=365)):
 
     diagnosis: List[str] = []
     if sent_total == 0:
-        diagnosis.append("当前尚未发出第 1 封开发信。请先在【系统设置】添加/测试邮箱，并打开左下角「自动运行」开关开始首轮测试。")
+        diagnosis.append("还没有发出开发信。先到「系统设置」添加并测试邮箱，再打开左下角的自动运行。")
     elif sent_total < 30:
-        diagnosis.append(f"当前累计仅向 {sent_total} 家客户发信，样本量还小，建议至少稳定跑满 100~200 封后再对比回信率更客观。")
+        diagnosis.append(f"目前只给 {sent_total} 家客户发过信，数量还少。发满 100–200 家后，回信率才有参考价值。")
     else:
         if effective_reply_rate >= 3.0:
-            diagnosis.append(f"有效回复率达 {effective_reply_rate}%（高于外贸冷邮件 1%~2% 行业均值），当前选词、分级与母语话术整体很健康。")
+            diagnosis.append(f"有效回信率 {effective_reply_rate}%，高于冷邮件 1%–2% 的常见水平，选词和开发信可以保持现在的做法。")
         elif effective_reply_rate >= 1.0:
-            diagnosis.append(f"有效回复率为 {effective_reply_rate}%（处于正常区间）。可重点看下方哪个国家或话术模板回信更高，把日额度倾斜过去。")
+            diagnosis.append(f"有效回信率 {effective_reply_rate}%，属于正常水平。可以看看哪个国家、哪种开发信回信更多，多发那一类。")
         else:
-            diagnosis.append(f"当前已发 {sent_total} 家，有效回复率 {effective_reply_rate}% 偏低：建议先自查阿里企业邮箱后台 SPF/DKIM 是否全绿，并给自己注册的 Gmail/Outlook 试发一封确认未进垃圾箱。")
+            diagnosis.append(f"已发 {sent_total} 家，有效回信率 {effective_reply_rate}%，偏低。请先到企业邮箱后台确认 SPF 和 DKIM 正常，再给自己的 Gmail 或 Outlook 发一封，看有没有进垃圾箱。")
 
     if sent_total >= 10:
         if bounce_rate >= 8.0:
-            diagnosis.append(f"⚠️ 系统退信率偏高（{bounce_rate}%），说明近期线索中存在无效邮箱或域名拦截，建议检查老海关表格数据质量或降低单号日发上限。")
+            diagnosis.append(f"退信率 {bounce_rate}%，偏高，说明有些邮箱已经失效或被对方拦截。建议检查旧的海关表格，或调低每个邮箱的每日上限。")
         else:
-            diagnosis.append(f"送达表现良好（真实送达率 {delivery_rate}%，退信 {bounced_cnt} 家），新域预热状态正常。")
+            diagnosis.append(f"送达率 {delivery_rate}%，退信 {bounced_cnt} 家，邮箱状态正常。")
 
     if sent_followup_cnt > 0:
-        diagnosis.append(f"第 1 封直接带来 {reply_from_first} 家意向，5 天后第 2 封自动跟进又额外追回 {reply_from_followup} 家客户。")
+        follow_tip = f"又带来 {reply_from_followup} 家" if reply_from_followup else "还没有带来新的"
+        diagnosis.append(f"首封信带来 {reply_from_first} 家有意向的客户，5 天后的跟进信{follow_tip}。")
 
     return {
         "product_name": active_prod.get("name") or "主营产品",
@@ -1224,7 +1432,7 @@ async def api_toggle_autopilot(req: AutopilotToggleReq):
     if req.enabled:
         reset_billing_circuit_breaker()
     worker.sync_sleep_prevention()
-    add_log("总开关", "已开启全自动后台运行（防电脑休眠保活已同步生效）" if req.enabled else "已暂停全自动后台运行", "info")
+    add_log("总开关", "已开启自动运行" if req.enabled else "已暂停自动运行", "info")
     return {"ok": True, "autopilot_enabled": req.enabled}
 
 
@@ -1270,7 +1478,7 @@ async def api_create_product(req: ProductUpdateReq):
             ),
         )
         new_id = cur.lastrowid
-    add_log("产品切换", f"新建并切换至独立业务线：{req.name}", "info")
+    add_log("产品切换", f"已新建产品线并切换过去：{req.name}", "info")
     return {"ok": True, "id": new_id}
 
 
@@ -1300,7 +1508,7 @@ async def api_update_product(prod_id: int, req: ProductUpdateReq):
                 prod_id,
             ),
         )
-    add_log("产品配置", f"已保存【{req.name}】的产品档案与独立落款模板", "info")
+    add_log("产品配置", f"已保存「{req.name}」的资料和落款", "info")
     return {"ok": True}
 
 
@@ -1348,7 +1556,7 @@ async def api_analyze_product_catalog(prod_id: int, file: UploadFile = File(...)
     except Exception as exc:
         raise HTTPException(500, f"AI 解析产品图册失败: {exc}")
 
-    add_log("图册解析", f"成功解析《{fname}》，已自动提炼产品卖点" + ("并设为回信默认目录附件" if ext == ".pdf" else ""), "success")
+    add_log("图册解析", f"已读完《{fname}》，提取了产品卖点" + ("，并设为回信的默认附件" if ext == ".pdf" else ""), "success")
     return {
         "ok": True,
         "catalog_saved_name": fname if ext == ".pdf" else "",
@@ -1365,7 +1573,7 @@ async def api_analyze_own_site(req: WebsiteAnalyzeReq):
         res = await analyze_own_website(url)
     except Exception as exc:
         raise HTTPException(500, f"读取官网失败: {exc}")
-    add_log("官网读取", f"已从官网 {url} 自动提取产品系列与卖点", "success")
+    add_log("官网读取", f"已从 {url} 提取产品系列和卖点", "success")
     return {"ok": True, "analysis": res}
 
 
@@ -1381,7 +1589,7 @@ async def api_start_search_task(req: TaskStartReq):
             missing.append("Gemini API Key")
         if not serper_key:
             missing.append("Serper 谷歌搜索 Key")
-        raise HTTPException(400, f"请先前往【系统设置】填入 {' 和 '.join(missing)}")
+        raise HTTPException(400, f"请先到「系统设置」填写 {' 和 '.join(missing)}")
 
     prod = get_active_product()
     prompt_txt = req.prompt.strip()
@@ -1436,12 +1644,12 @@ async def api_start_search_task(req: TaskStartReq):
 
     update_settings({"autopilot_enabled": "1", "active_target_country": pinned_country})
     worker.sync_sleep_prevention()
-    mode_cn = "Google 地图拓客" if req.mode == "google_maps" else "Google 全球拓客"
-    replace_tip = f"（已自动终止 {cancelled_old_tasks} 个旧搜客任务并释放 {cleared_old_buf} 条旧缓冲）" if (cancelled_old_tasks or cleared_old_buf) else ""
-    add_log("启动任务", f"【{prod['name']}】新建{mode_cn}任务：{prompt_txt[:60]}{replace_tip}", "info")
+    mode_cn = "谷歌地图" if req.mode == "google_maps" else "谷歌搜索"
+    replace_tip = "，上一个任务已停止" if (cancelled_old_tasks or cleared_old_buf) else ""
+    add_log("启动任务", f"用{mode_cn}找客户：{prompt_txt[:60]}{replace_tip}", "info")
     if pinned_country:
-        extra_tip = f"，已自动暂缓 {paused_other_cnt} 家其他国家历史待发客户" if paused_other_cnt else ""
-        add_log("国家隔离", f"本次发信已锁定仅发送【{pinned_country}】本土客户{extra_tip}，防止与同事跨区撞客", "info")
+        extra_tip = f"，其他国家的 {paused_other_cnt} 家待发客户先暂缓" if paused_other_cnt else ""
+        add_log("锁定国家", f"这次只给{pinned_country}的客户发信{extra_tip}", "info")
     return {"ok": True, "task_id": tid, "pinned_country": pinned_country, "paused_other_country": paused_other_cnt}
 
 
@@ -1467,10 +1675,10 @@ async def api_cancel_search_tasks():
         )
         cleared_buf = c_b.rowcount or 0
     if cancelled_tasks or cleared_buf:
-        worker.current_stage = "搜客任务已终止（发信与收信正常挂机中）"
+        worker.current_stage = "搜客已停止，发信和收信照常"
         add_log(
-            "终止搜客",
-            f"已手动终止 {cancelled_tasks} 个搜客任务并清理 {cleared_buf} 条未分析缓冲，已停止继续消耗搜索与 AI 额度（发信与回信监控不受影响）",
+            "停止搜客",
+            f"已停止搜客，{cleared_buf} 家还没分析的公司已跳过，发信和收信不受影响",
             "warn",
         )
     return {"ok": True, "cancelled_tasks": cancelled_tasks, "cleared_buffer": cleared_buf}
@@ -1584,7 +1792,7 @@ async def api_upload_customs(file: UploadFile = File(...)):
     worker.sync_sleep_prevention()
     add_log(
         "海关导入",
-        f"导入《{fname}》共 {parsed['total_rows']} 行：去重后 {parsed['unique_count']} 家，秒筛货代 {parsed['skipped_logistics']} 家，{added_to_pipeline} 家进入联网核验队列",
+        f"《{fname}》共 {parsed['total_rows']} 行，去重后 {parsed['unique_count']} 家，去掉货代 {parsed['skipped_logistics']} 家，{added_to_pipeline} 家开始联网核实",
         "success",
     )
     return {"ok": True, "batch_id": batch_id, "added": added_to_pipeline, "summary": parsed}
@@ -1617,17 +1825,32 @@ async def api_get_customs_data():
 
 # ==================== 5. 客户管理、手动操作与导出 Excel ====================
 
+_LEAD_LIST_COLS = (
+    "l.id, l.product_id, l.company_name, l.domain, l.website, l.country, l.language, "
+    "l.email, l.email_role, l.phone_whatsapp, l.contact_person, l.grade, l.score, "
+    "l.grade_reason, l.outreach_angle, l.subject, l.status, l.assigned_account_id, "
+    "l.last_sent_at, l.replied_at, l.reply_intent, l.unread_reply, l.manual_tier, "
+    "l.manual_note, l.reply_handled, l.created_at, "
+    "CASE WHEN COALESCE(l.body_foreign, '') != '' THEN 1 ELSE 0 END AS has_body"
+)
+
+
 @app.get("/api/leads")
 async def api_list_leads(
+    request: Request,
+    response: Response,
     grade: str = Query("A"),
     q: str = Query(""),
     reply_filter: str = Query(""),
     country: str = Query(""),
+    limit: int = Query(250, ge=1, le=20000),
 ):
     prod = get_active_product()
     pid = prod["id"]
     need_sql = _need_reply_sql("l")
-    sql = f"SELECT l.*, (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply FROM leads l WHERE l.product_id = ?"
+    # 仅返回列表摘要列（剥离 site_summary / raw_snippet / body_foreign / body_cn 等大文本），体积缩小 30~160 倍！
+    head = f"SELECT {_LEAD_LIST_COLS}, (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply"
+    sql = " FROM leads l WHERE l.product_id = ?"
     params: List[Any] = [pid]
 
     if grade == "TODAY":
@@ -1641,7 +1864,7 @@ async def api_list_leads(
     elif grade == "NEED_REPLY":
         sql += f" AND ({need_sql})"
     elif grade == "BOUNCED":
-        sql += " AND (l.grade_reason LIKE '%系统退信%' OR l.id IN (SELECT DISTINCT lead_id FROM messages WHERE intent = 'bounce'))"
+        sql += f" AND {_BOUNCED_SQL}"
     elif grade == "REPLIED":
         rf = (reply_filter or "").strip()
         if rf == "ooo":
@@ -1675,22 +1898,44 @@ async def api_list_leads(
         sql += " AND (l.company_name LIKE ? OR l.domain LIKE ? OR l.email LIKE ? OR l.country LIKE ?)"
         params.extend([like, like, like, like])
 
+    count_sql = "SELECT COUNT(*) AS c" + sql
     if grade == "TODAY":
-        sql += " ORDER BY COALESCE(NULLIF(l.last_sent_at, ''), l.created_at) DESC, l.id DESC LIMIT 250"
+        sql += " ORDER BY COALESCE(NULLIF(l.last_sent_at, ''), l.created_at) DESC, l.id DESC"
     elif grade == "NEED_REPLY":
-        sql += " ORDER BY l.replied_at DESC, l.id DESC LIMIT 250"
+        sql += " ORDER BY l.replied_at DESC, l.id DESC"
     elif grade == "REPLIED":
-        sql += " ORDER BY need_reply DESC, CASE COALESCE(l.manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, l.replied_at DESC, l.id DESC LIMIT 250"
+        sql += " ORDER BY need_reply DESC, CASE COALESCE(l.manual_tier, '') WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN '' THEN 3 ELSE 4 END, l.replied_at DESC, l.id DESC"
     else:
-        sql += " ORDER BY l.score DESC, l.id DESC LIMIT 250"
+        sql += " ORDER BY l.score DESC, l.id DESC"
     with get_conn() as conn:
-        items = rows_to_list(conn.execute(sql, params).fetchall())
+        items = rows_to_list(conn.execute(f"{head}{sql} LIMIT ?", (*params, limit)).fetchall())
+        total = conn.execute(count_sql, params).fetchone()["c"] if len(items) >= limit else len(items)
         c_rows = conn.execute(
             "SELECT country, COUNT(*) AS cnt FROM leads WHERE product_id = ? AND country != '' GROUP BY country ORDER BY cnt DESC",
             (pid,),
         ).fetchall()
         countries = [{"country": r["country"], "count": r["cnt"]} for r in c_rows]
-    return {"leads": items, "countries": countries}
+    payload = {"leads": items, "total": total, "countries": countries}
+    etag = '"' + hashlib.md5(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-cache"
+    return payload
+
+
+@app.get("/api/leads/{lead_id:int}")  # 限定数字，否则会抢走 /api/leads/export
+async def api_get_lead_detail(lead_id: int):
+    """按需拉取单个客户的完整详情与双语开发信原文（仅 ~2KB，避免列表接口传输 MB 级冗余正文）"""
+    need_sql = _need_reply_sql("l")
+    with get_conn() as conn:
+        row = conn.execute(
+            f"SELECT l.*, (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply FROM leads l WHERE l.id = ?",
+            (lead_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "客户不存在")
+    return {"lead": row_to_dict(row)}
 
 
 @app.put("/api/leads/{lead_id}")
@@ -1703,7 +1948,7 @@ async def api_update_lead(lead_id: int, req: LeadUpdateReq):
             if k == "manual_tier":
                 v_clean = str(v).strip().upper()
                 if v_clean not in ("", "S", "A", "B", "C"):
-                    raise HTTPException(400, "无效的复评等级")
+                    raise HTTPException(400, "评级无效")
                 v = v_clean
             fields.append(f"{k} = ?")
             vals.append(v)
@@ -1764,12 +2009,12 @@ async def api_send_lead_immediately(lead_id: int):
             if not lead:
                 raise HTTPException(404, "客户不存在")
             if lead.get("status") in ("sent_1", "sent_2", "replied"):
-                raise HTTPException(400, "该客户开发信已在已发送状态，请勿重复提交")
+                raise HTTPException(400, "这封开发信已经发出，不用重复提交")
             if not lead.get("email") or not lead.get("body_foreign"):
                 raise HTTPException(400, "该客户尚无有效邮箱或开发信正文")
             inv_reason = get_invalid_email_reason(lead.get("email", ""))
             if inv_reason:
-                raise HTTPException(400, f"安全拦截：禁止向法务/隐私/官方或无效邮箱发信（{inv_reason}）")
+                raise HTTPException(400, f"没有发送：这是法务、隐私、官方或无效的邮箱（{inv_reason}）")
             pid = int(lead.get("product_id") or 0)
             acc = row_to_dict(
                 conn.execute(
@@ -1784,46 +2029,38 @@ async def api_send_lead_immediately(lead_id: int):
                     "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
                     (f"防重熔断：{dup_reason}", lead_id),
                 )
-            raise HTTPException(400, f"防重拦截：{dup_reason}")
+            raise HTTPException(400, f"没有发送：{dup_reason}")
         if not acc:
-            raise HTTPException(400, "当前业务线尚未绑定可用的发信邮箱，请先在【系统设置】中添加 Gmail")
+            raise HTTPException(400, "还没有可用的发信邮箱，请先到「系统设置」添加")
 
-        prod = get_active_product()
-        next_follow = (datetime.now() + timedelta(days=int(prod.get("followup_days") or 5))).strftime("%Y-%m-%d %H:%M:%S")
+        if not claim_lead_send(lead_id, acc["id"], "first"):
+            raise HTTPException(409, "这封信正在发送中，请稍后刷新查看结果")
         try:
             msg_id = await send_email_via_account(
                 acc,
                 to_email=lead["email"],
                 subject=lead["subject"],
                 body_text=lead["body_foreign"],
+                before_transmit=lambda mid: mark_lead_transmitting(lead_id, mid),
             )
+        except SendUncertainError as exc:
+            record_lead_sent(lead, acc, "first", exc.msg_id, lead["subject"])
+            add_log("发信核对", f"向 {lead['company_name']} 发信时连接中断，对方很可能已收到，已按「已发送」登记", "warn")
+            raise HTTPException(502, "发送途中连接中断，对方很可能已收到，已按「已发送」登记；请到邮箱的「已发送」里核对，不要重复发送")
         except Exception as exc:
+            release_lead_send(lead_id)
             raise HTTPException(500, f"发送失败: {exc}")
-
-        rendered_sent = render_account_placeholders(lead["body_foreign"], acc)
-        rendered_cn = render_account_placeholders(lead.get("body_cn", ""), acc)
-        with get_conn() as conn:
-            conn.execute(
-                """
-                UPDATE leads SET
-                    status = 'sent_1', assigned_account_id = ?, body_foreign = ?, body_cn = ?,
-                    first_message_id = ?, last_sent_at = ?, next_action_at = ?
-                WHERE id = ?
-                """,
-                (acc["id"], rendered_sent, rendered_cn, msg_id, now_str(), next_follow, lead_id),
-            )
-            conn.execute(
-                """
-                INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, message_id_header, created_at)
-                VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    lead_id, acc["id"], acc["email"], lead["email"],
-                    lead["subject"], rendered_sent, rendered_cn, msg_id, now_str(),
-                ),
-            )
-        add_log("手动发信", f"已通过 {acc['email']} ({acc.get('sender_person_name', 'Jay')}) 向 {lead['company_name']} 发送开发信", "success")
+        record_lead_sent(lead, acc, "first", msg_id, lead["subject"])
+        add_log("手动发信", f"用 {acc['email']} 给 {lead['company_name']} 发了开发信", "success")
         return {"ok": True, "via": acc["email"]}
+
+
+def _xlsx_cell(val: Any) -> Any:
+    """清掉 Excel 不允许的控制字符；以 = 开头的抓取文本加前缀，避免被当成公式执行"""
+    if not isinstance(val, str):
+        return val
+    clean = ILLEGAL_CHARACTERS_RE.sub("", val)
+    return "'" + clean if clean.startswith("=") else clean
 
 
 @app.get("/api/leads/export")
@@ -1839,7 +2076,9 @@ async def api_export_leads_excel():
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = f"{prod['name']}精准客户池"
+    # 工作表名与文件名都不能含 / \\ : * ? [ ] 等字符，工作表名最长 31 字
+    safe_name = re.sub(r'[\\/:*?"<>|\[\]\x00-\x1f]+', " ", prod.get("name") or "").strip(" '") or "产品"
+    ws.title = f"{safe_name[:26]}精准客户池"
 
     headers = [
         "客户等级", "回信人工复评", "评分", "公司名称", "国家", "母语语种", "官方网站",
@@ -1868,7 +2107,7 @@ async def api_export_leads_excel():
 
     for r in rows:
         ws.append(
-            [
+            [_xlsx_cell(v) for v in (
                 f"{r.get('grade', '')}级",
                 tier_map.get(r.get("manual_tier", ""), "未复评"),
                 r.get("score", 0),
@@ -1885,14 +2124,14 @@ async def api_export_leads_excel():
                 r.get("subject", ""),
                 r.get("manual_note", ""),
                 r.get("created_at", ""),
-            ]
+            )]
         )
 
     for col in ws.columns:
         max_len = max(len(str(c.value or "")) for c in col)
         ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 4, 12), 45)
 
-    fname = f"{prod['name']}_客户名单_{today_str()}.xlsx"
+    fname = f"{safe_name[:60]}_客户名单_{today_str()}.xlsx"
     save_path = get_exports_dir() / fname
     wb.save(str(save_path))
 
@@ -1908,15 +2147,19 @@ async def api_export_leads_excel():
 
 @app.get("/api/sent_logs")
 async def api_list_sent_logs(
+    request: Request,
+    response: Response,
     account_id: int = Query(0),
     q: str = Query(""),
 ):
     prod = get_active_product()
     pid = int(prod.get("id") or 1)
+    # 列表仅返回轻量摘要字段（点击某条再按需拉取正文），单次响应缩小 80 倍！
     sql = """
-        SELECT msg.*,
+        SELECT msg.id, msg.lead_id, msg.account_id, msg.direction, msg.sender, msg.recipient,
+               msg.subject, msg.attachments_json, msg.created_at,
                l.company_name, l.country, l.language, l.website, l.grade, l.status AS lead_status,
-               l.grade_reason, l.outreach_angle,
+               l.outreach_angle,
                COALESCE(ma.sender_person_name, '') AS sender_person_name
         FROM messages msg
         JOIN leads l ON msg.lead_id = l.id
@@ -1941,17 +2184,46 @@ async def api_list_sent_logs(
                 (pid,),
             ).fetchall()
         )
-    return {"records": records, "accounts": accounts}
+    payload = {"records": records, "accounts": accounts}
+    etag = '"' + hashlib.md5(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-cache"
+    return payload
+
+
+@app.get("/api/sent_logs/{msg_id}")
+async def api_get_sent_log_detail(msg_id: int):
+    """按需拉取单封已发开发信的完整外语原文与中文翻译"""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT msg.*,
+                   l.company_name, l.country, l.language, l.website, l.grade, l.status AS lead_status,
+                   l.grade_reason, l.outreach_angle,
+                   COALESCE(ma.sender_person_name, '') AS sender_person_name
+            FROM messages msg
+            JOIN leads l ON msg.lead_id = l.id
+            LEFT JOIN mail_accounts ma ON msg.account_id = ma.id
+            WHERE msg.id = ?
+            """,
+            (msg_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "发件记录不存在")
+    return {"record": row_to_dict(row)}
 
 
 @app.get("/api/inbox")
-async def api_list_inbox():
+async def api_list_inbox(request: Request, response: Response):
     need_sql = _need_reply_sql("l")
     with get_conn() as conn:
         leads = rows_to_list(
             conn.execute(
                 f"""
-                SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
+                SELECT {_LEAD_LIST_COLS},
+                       m.email AS via_account_email, m.sender_person_name AS via_person_name,
                        p.name AS product_line_name, p.catalog_pdf_name,
                        (CASE WHEN {need_sql} THEN 1 ELSE 0 END) AS need_reply
                 FROM leads l
@@ -1962,9 +2234,27 @@ async def api_list_inbox():
                 """
             ).fetchall()
         )
+        verify_rows = rows_to_list(
+            conn.execute(
+                f"""
+                SELECT v.id, v.lead_id, v.sender, v.subject, v.body_original, v.created_at,
+                       l.company_name, l.country, l.grade, COALESCE(ma.email, '') AS via_account_email
+                {_PENDING_VERIFY_FROM}
+                ORDER BY v.id DESC
+                """
+            ).fetchall()
+        )
+    for v in verify_rows:
+        v["can_reply"] = bool(v["via_account_email"]) and "verify#" in (v["subject"] or "").lower()
     pending_cnt = sum(1 for x in leads if int(x.get("need_reply") or 0) == 1)
     handled_cnt = len(leads) - pending_cnt
-    return {"threads": leads, "pending_count": pending_cnt, "handled_count": handled_cnt}
+    payload = {"threads": leads, "pending_count": pending_cnt, "handled_count": handled_cnt, "verify": verify_rows}
+    etag = '"' + hashlib.md5(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-cache"
+    return payload
 
 
 @app.post("/api/inbox/{lead_id}/mark_handled")
@@ -1979,6 +2269,66 @@ async def api_mark_inbox_handled(lead_id: int, req: MarkHandledReq):
             (val, val, lead_id),
         )
     return {"ok": True, "handled": req.handled}
+
+
+def _mark_verify_done(conn, lead_id: int) -> None:
+    conn.execute(f"UPDATE messages SET intent = 'verify_done' WHERE lead_id = ? AND {_IS_VERIFY_SQL.format(a='messages')}", (lead_id,))
+
+
+def _load_verify_message(conn, msg_id: int) -> Dict[str, Any]:
+    msg = row_to_dict(
+        conn.execute(f"SELECT * FROM messages WHERE id = ? AND {_IS_VERIFY_SQL.format(a='messages')}", (msg_id,)).fetchone()
+    )
+    if not msg:
+        raise HTTPException(404, "这封验证邮件已处理过，请刷新列表")
+    return msg
+
+
+@app.post("/api/inbox/verify/{msg_id}/reply")
+async def api_reply_verification(msg_id: int):
+    """人工点击后，用收到验证邮件的那个邮箱原样回复（标题里的 verify# 编号不能改），让对方系统放行我方来信"""
+    with get_conn() as conn:
+        lead_id = _load_verify_message(conn, msg_id)["lead_id"]
+    async with _get_lead_lock(lead_id):
+        with get_conn() as conn:
+            msg = _load_verify_message(conn, msg_id)  # 排队等锁期间可能已被另一次点击处理
+            acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE id = ?", (msg["account_id"],)).fetchone())
+            company = conn.execute("SELECT company_name FROM leads WHERE id = ?", (lead_id,)).fetchone()["company_name"]
+        if "verify#" not in (msg["subject"] or "").lower():
+            raise HTTPException(400, "这封邮件要点信里的链接才能验证，请到邮箱里打开原信处理")
+        if not acc:
+            raise HTTPException(400, "收到这封验证邮件的邮箱已从系统删除，请到该邮箱里直接回复")
+        subj = msg["subject"] if msg["subject"].lower().startswith("re:") else f"Re: {msg['subject']}"
+        person = (acc.get("sender_person_name") or "").strip()
+        if not person or person.lower() == "auto":
+            person = derive_sender_person_from_email(acc["email"])
+        body = f"Hello,\n\nThis is {person}. I confirm that I sent the original message to you.\n\nBest regards,\n{person}"
+        try:
+            sent_id = await send_email_via_account(
+                acc, to_email=msg["sender"], subject=subj, body_text=body, in_reply_to=msg["message_id_header"] or ""
+            )
+        except SendUncertainError:
+            raise HTTPException(502, "发送途中连接中断，对方可能已经收到。请到邮箱的「已发送」里核对，没有再重发")
+        except Exception as exc:
+            raise HTTPException(500, f"验证回复发送失败: {exc}")
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (lead_id, account_id, direction, sender, recipient, subject, body_original, body_cn, intent, message_id_header, created_at)
+                VALUES (?, ?, 'outbound', ?, ?, ?, ?, '（回复对方邮箱的真人验证）', 'verify_reply', ?, ?)
+                """,
+                (lead_id, acc["id"], acc["email"], msg["sender"], subj, body, sent_id, now_str()),
+            )
+            _mark_verify_done(conn, lead_id)
+    add_log("真人验证", f"已用 {acc['email']} 回复 {company} ({msg['sender']}) 的真人验证，等对方系统放行", "success")
+    return {"ok": True, "via": acc["email"]}
+
+
+@app.post("/api/inbox/verify/{msg_id}/done")
+async def api_dismiss_verification(msg_id: int):
+    with get_conn() as conn:
+        _mark_verify_done(conn, _load_verify_message(conn, msg_id)["lead_id"])
+    return {"ok": True}
 
 
 def _needs_chinese_translation(body_orig: str, body_cn: str) -> bool:
@@ -2087,7 +2437,7 @@ async def api_retranslate_inbound_message(msg_id: int):
 async def api_poll_inbox_now(deep: int = Query(1)):
     count = await worker.poll_all_inboxes_once(deep_scan=bool(deep))
     bounces = int(getattr(worker, "last_poll_bounces", 0) or 0)
-    return {"ok": True, "new_replies": count, "new_bounces": bounces}
+    return {"ok": True, "new_replies": count, "new_bounces": bounces, "failed_accounts": worker.last_poll_failed}
 
 
 @app.post("/api/inbox/{lead_id}/translate")
@@ -2207,7 +2557,7 @@ async def api_generate_buyer_pitch(lead_id: int, req: BuyerPitchReq):
                 (buyer_em, det_name, new_subj, new_body, new_cn, last_in["id"]),
             )
 
-    add_log("转介话术", f"已针对 {lead['company_name']} 转介绍新采购邮箱 {buyer_em} 生成专属采购话术与标题", "success")
+    add_log("改写回信", f"{lead['company_name']} 介绍了采购 {buyer_em}，已按新收件人改写", "success")
     return {
         "ok": True,
         "buyer_email": buyer_em,
@@ -2254,7 +2604,7 @@ async def api_send_manual_reply(
                 acc = row_to_dict(conn.execute("SELECT * FROM mail_accounts WHERE enabled = 1 LIMIT 1").fetchone())
 
             last_in = conn.execute(
-                "SELECT sender, message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' ORDER BY id DESC LIMIT 1",
+                "SELECT sender, message_id_header FROM messages WHERE lead_id = ? AND direction = 'inbound' AND COALESCE(intent, '') NOT IN ('verify', 'verify_done') ORDER BY id DESC LIMIT 1",
                 (lead_id,),
             ).fetchone()
 
@@ -2268,8 +2618,8 @@ async def api_send_manual_reply(
 
         # 1. 若勾选了默认产品图册，自动带上并使用洁净原文件名（不再带内部 catalog_p1_ 前缀）
         if use_default_catalog == "1" and prod.get("catalog_pdf_path"):
-            cat_p = Path(prod["catalog_pdf_path"])
-            if cat_p.exists():
+            cat_p = resolve_catalog_file(prod["catalog_pdf_path"])
+            if cat_p is not None:
                 cname = prod.get("catalog_pdf_name") or cat_p.name
                 att_paths.append((cat_p, cname))
                 att_names.append(cname)
@@ -2314,6 +2664,7 @@ async def api_send_manual_reply(
             if not subj.lower().startswith("re:"):
                 subj = f"Re: {subj}"
 
+        refused: List[str] = []
         try:
             msg_id = await send_email_via_account(
                 acc,
@@ -2323,7 +2674,10 @@ async def api_send_manual_reply(
                 in_reply_to=reply_hdr,
                 attachment_paths=att_paths,
                 cc_emails=cc_list,
+                refused_out=refused,
             )
+        except SendUncertainError:
+            raise HTTPException(502, "发送途中连接中断，客户可能已经收到这封回复。请先到邮箱的「已发送」里核对，确认没有再重发")
         except Exception as exc:
             raise HTTPException(500, f"回复邮件发送失败: {exc}")
 
@@ -2345,15 +2699,15 @@ async def api_send_manual_reply(
                 "UPDATE leads SET reply_handled = 1, unread_reply = 0, last_sent_at = ? WHERE id = ?",
                 (now_str(), lead_id),
             )
-        cc_log = f" (抄送: {', '.join(cc_list)})" if cc_list else ""
+        cc_log = f"，抄送 {'、'.join(cc_list)}" if cc_list else ""
         att_mb = round(total_att_bytes / (1024 * 1024), 2) if total_att_bytes > 0 else 0.0
-        att_log = f" (附: {', '.join(att_names)}，共 {att_mb}MB)" if att_names else ""
-        add_log("人工回复", f"已通过原账号 {acc['email']} 回复客户 {lead['company_name']}{cc_log}{att_log}", "success")
+        att_log = f"，附件 {'、'.join(att_names)}（{att_mb}MB）" if att_names else ""
+        add_log("人工回复", f"已用 {acc['email']} 回复 {lead['company_name']}{cc_log}{att_log}", "success")
         size_warn = ""
         if att_mb >= 8.0:
-            size_warn = f"注意：本次附件合计 {att_mb}MB（Base64 编码后约 {round(att_mb * 1.33, 1)}MB），部分海外中小企邮箱单封上限 10MB，建议将产品图册压缩至 5MB 以内提升送达率！"
+            size_warn = f"这次附件共 {att_mb}MB，发送时会变成约 {round(att_mb * 1.33, 1)}MB。有些海外邮箱单封上限是 10MB，图册最好压到 5MB 以内"
             add_log("附件提醒", size_warn, "warn")
-        return {"ok": True, "via": acc["email"], "cc": cc_list, "attachments": att_names, "attachment_mb": att_mb, "size_warning": size_warn}
+        return {"ok": True, "via": acc["email"], "cc": cc_list, "attachments": att_names, "attachment_mb": att_mb, "size_warning": size_warn, "refused": refused}
 
 
 # ==================== 7. 多邮箱池、系统设置与在线更新 ====================
@@ -2430,6 +2784,7 @@ async def api_add_account(req: MailAccountReq):
                 ),
             )
             acc_id = existing["id"]
+            clear_account_cooldown(acc_id)  # 换了密码或服务器，立即恢复使用
         else:
             cur = conn.execute(
                 """
@@ -2451,8 +2806,8 @@ async def api_add_account(req: MailAccountReq):
 
     dom_hint = extract_custom_sender_domain(em)
     add_log(
-        "邮箱池",
-        f"配置发信邮箱 {em}（自动落款: {person}" + (f" · 域名同步: {dom_hint}" if dom_hint else "") + f"，上限 {req.daily_limit} 封/天）",
+        "发信邮箱",
+        f"已保存 {em}，落款 {person}" + (f"，网址 {dom_hint}" if dom_hint else "") + f"，每天最多 {req.daily_limit} 封",
         "info",
     )
     return {"ok": True, "id": acc_id, "person": person, "display_name": disp}
@@ -2512,6 +2867,7 @@ async def api_batch_add_accounts(req: BatchMailAccountReq):
                         req.daily_limit, req.min_interval_min, req.max_interval_min, existing["id"],
                     ),
                 )
+                clear_account_cooldown(existing["id"])
                 updated += 1
             else:
                 conn.execute(
@@ -2536,8 +2892,8 @@ async def api_batch_add_accounts(req: BatchMailAccountReq):
         raise HTTPException(400, "未能识别出有效的『邮箱 + 密码』行，请检查每行是否包含邮箱与密码（用空格或Tab隔开）")
 
     add_log(
-        "批量导号",
-        f"批量导入发信邮箱完成：新增 {added} 个、更新 {updated} 个（已按邮箱前缀自动生成专属业务员落款与同域网址）",
+        "发信邮箱",
+        f"新增 {added} 个邮箱，更新 {updated} 个，落款已自动生成",
         "success",
     )
     return {
@@ -2564,7 +2920,7 @@ async def api_update_single_quota(acc_id: int, req: SingleQuotaReq):
         total_cap = conn.execute(
             "SELECT COALESCE(SUM(daily_limit), 0) AS c FROM mail_accounts WHERE enabled = 1"
         ).fetchone()["c"]
-    add_log("单号调额", f"已将 {row['email']} 的每日上限调整为 {lim} 封/天（当前全池日总上限：{total_cap} 封）", "info")
+    add_log("发信上限", f"{row['email']} 每天最多 {lim} 封，全部邮箱合计 {total_cap} 封", "info")
     return {"ok": True, "email": row["email"], "daily_limit": lim, "total_daily_cap": int(total_cap)}
 
 
@@ -2582,7 +2938,7 @@ async def api_bulk_update_quota(req: BulkQuotaReq):
         total_cap = conn.execute(
             "SELECT COALESCE(SUM(daily_limit), 0) AS c FROM mail_accounts WHERE enabled = 1"
         ).fetchone()["c"]
-    add_log("邮箱调额", f"已将全部 {cnt} 个发信账号调为每号 {lim} 封/天（间隔 {min_i}~{max_i} 分钟），当前全池日总上限：{total_cap} 封", "info")
+    add_log("发信上限", f"{cnt} 个邮箱改为每天最多 {lim} 封，间隔 {min_i}–{max_i} 分钟，合计每天 {total_cap} 封", "info")
     return {"ok": True, "updated": cnt, "total_daily_cap": int(total_cap)}
 
 
@@ -2607,6 +2963,7 @@ async def api_test_all_accounts():
                     ("连接正常" if ok else msg[:85], a["id"]),
                 )
             if ok:
+                clear_account_cooldown(a["id"])
                 ok_cnt += 1
             else:
                 fail_cnt += 1
@@ -2645,6 +3002,7 @@ async def api_test_account(acc_id: int):
         conn.execute("UPDATE mail_accounts SET status_note = ? WHERE id = ?", ("连接正常" if ok else msg[:85], acc_id))
     if not ok:
         raise HTTPException(400, msg)
+    clear_account_cooldown(acc_id)
     return {"ok": True, "message": msg}
 
 
@@ -2656,11 +3014,16 @@ async def api_get_settings():
 
 @app.post("/api/settings")
 async def api_save_settings(payload: Dict[str, Any]):
+    old_serper, old_gemini = get_setting("serper_api_key", ""), get_setting("gemini_api_key", "")
     update_settings(payload)
+    worker.on_settings_saved(
+        serper_changed=get_setting("serper_api_key", "") != old_serper,
+        gemini_changed=get_setting("gemini_api_key", "") != old_gemini,
+    )
     reset_cached_route()
     reset_billing_circuit_breaker()
     worker.sync_sleep_prevention()
-    add_log("系统设置", "已保存接口密钥与运行参数设置", "info")
+    add_log("系统设置", "设置已保存", "info")
     return {"ok": True}
 
 
@@ -2701,6 +3064,8 @@ async def api_check_update():
 @app.post("/api/update/apply")
 async def api_apply_update(req: UpdateApplyReq):
     global _updating_in_progress
+    if is_cloud_mode():
+        raise HTTPException(403, "云端版由服务端统一升级，已关闭在线更新")
     _updating_in_progress = True
     ok, msg = await apply_online_update(req.download_zip_url)
     if not ok:
@@ -2730,14 +3095,17 @@ async def serve_favicon():
 
 
 @app.get("/", response_class=HTMLResponse)
-async def serve_index():
+async def serve_index(request: Request):
     index_file = FRONTEND_DIR / "index.html"
+    raw_bytes = index_file.read_bytes()
+    etag = '"' + hashlib.sha256(raw_bytes).hexdigest()[:20] + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
     return HTMLResponse(
-        index_file.read_text(encoding="utf-8"),
+        raw_bytes.decode("utf-8"),
         headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-            "Pragma": "no-cache",
-            "Expires": "0",
+            "ETag": etag,
+            "Cache-Control": "no-cache",
         },
     )
 

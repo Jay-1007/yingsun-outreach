@@ -1,3 +1,4 @@
+import asyncio
 import re
 import smtplib
 from typing import Any, Dict, List, Optional, Tuple
@@ -7,8 +8,8 @@ import dns.resolver
 import httpx
 from bs4 import BeautifulSoup
 
-from .database import get_setting
-from .net_helper import build_compatible_ssl_context, smart_http_request
+from .database import extract_registrable_domain, get_setting, is_public_mail_domain
+from .net_helper import build_compatible_ssl_context, ensure_public_host, public_only_transport, smart_http_request
 
 # 平台站与无效黄页域名黑名单（0 Token 直接跳过）
 PLATFORM_BLOCKLIST = {
@@ -219,14 +220,19 @@ def is_invalid_email_address(email_addr: str) -> bool:
 
 # 采购 / 进口 / 供应商管理 / 决策层前缀词（多语种覆盖：英/葡/西/德/波/法/意 —— 仅此类一手精准邮箱可评 A 级！）
 BUYER_KEYWORDS = (
-    "purchas", "buyer", "buying", "sourcing", "procure", "import", "supply", "supplier", "vendor", "merchandising",
-    "compras", "comprador", "importacao", "importacoes", "suprimentos", "fornecedor",  # 葡语/西语：采购/进口/供应链/供应商通道
+    "purchas", "buyer", "buying", "sourcing", "procure", "supplier", "merchandising",
+    "compras", "comprador", "importacao", "importacoes", "importaciones", "suprimentos", "fornecedor",  # 葡语/西语：采购/进口/供应链/供应商通道
     "einkauf", "beschaffung", "lieferant",                                             # 德语：采购/供应商对接
     "zakupy", "dostawc",                                                               # 波兰语：采购/供应商
     "achats", "approvisionnement", "fournisseur",                                      # 法语：采购
     "acquisti", "fornitori",                                                           # 意大利语：采购
-    "ceo", "owner", "founder", "president", "director", "diretoria", "diretor", "gerencia", "gf", "geschaeftsfuehr", "zarzad", "socio",
+    "founder", "director", "diretoria", "diretor", "gerencia", "geschaeftsfuehr", "zarzad",
 )
+# 短词或容易出现在公司名里的词，必须独立成词才算（避免 importadoraxyz@、oceola@、kingford.gf1 之类误判成采购）
+BUYER_EXACT_WORDS = {
+    "gf", "ceo", "owner", "president", "presidente", "socio", "import", "imports", "importer", "importation",
+    "importacion", "importexport", "supply", "supplychain", "vendor", "vendors",
+}
 
 # 销售 / 售后客服 / 其他部门前缀词（最高封顶 B 级，走 3 句话求引荐采购话术）
 COLLEAGUE_KEYWORDS = (
@@ -388,17 +394,24 @@ def check_chinese_competitor_signals(text: str, custom_excludes: str = "", phone
 
 
 _email_probe_cache: Dict[str, bool] = {}
+_port25_timeout_streak: int = 0
+_port25_blocked: bool = False
 
 
 def _smtp_rcpt_probe(mx_host: str, target_email: str) -> Optional[bool]:
     """
-    尝试 3 秒超时的轻量 SMTP RCPT TO 探活：
+    尝试 2.5 秒超时的轻量 SMTP RCPT TO 探活（仅在后台线程池执行，绝不阻塞主事件循环）：
     - 若目标服务器明确返回 550~559 硬拒绝（查无此人），返回 False 精准剔除；
     - 若返回 250/251 接受，返回 True；
-    - 若本地宽带/代理封禁 25 端口导致连接超时或 4xx 临时响应，返回 None（交由 MX 结果兜底，绝不误杀）。
+    - 若云服务器机房封禁出站 25 端口（连续 2 次超时），自动熔断跳过 25 端口探活改由 DNS MX 极速兜底，避免无意义干等！
     """
+    global _port25_timeout_streak, _port25_blocked
+    if _port25_blocked:
+        return None
     try:
-        with smtplib.SMTP(host=mx_host, port=25, timeout=3.0) as smtp:
+        ensure_public_host(mx_host, 25)  # MX 记录由对方域名决定，可能指向内网
+        with smtplib.SMTP(host=mx_host, port=25, timeout=2.5) as smtp:
+            _port25_timeout_streak = 0
             smtp.ehlo_or_helo_if_needed()
             code_m, _ = smtp.mail("verify@check-mx-probe.org")
             if code_m >= 500:
@@ -408,6 +421,11 @@ def _smtp_rcpt_probe(mx_host: str, target_email: str) -> Optional[bool]:
                 return False
             if 200 <= code_r < 300:
                 return True
+    except (TimeoutError, OSError):
+        _port25_timeout_streak += 1
+        if _port25_timeout_streak >= 2:
+            _port25_blocked = True
+        return None
     except Exception:
         return None
     return None
@@ -466,11 +484,10 @@ def classify_email_role(email: str, site_domain: str = "") -> Tuple[str, int]:
     - general: 前台公邮 (info@/office@) -> 走【礼貌转交+精简钩子信】
     """
     local, _, dom = email.lower().partition("@")
-    bonus = 15 if (site_domain and (dom == site_domain or dom.endswith("." + site_domain))) else 0
+    bonus = 15 if (site_domain and extract_registrable_domain(dom) == extract_registrable_domain(site_domain)) else 0
 
-    for kw in BUYER_KEYWORDS:
-        if kw in local:
-            return ("buyer", 90 + bonus)
+    if any(kw in local for kw in BUYER_KEYWORDS) or BUYER_EXACT_WORDS & set(re.split(r"[^a-z]+", local)):
+        return ("buyer", 90 + bonus)
 
     for kw in GENERAL_KEYWORDS:
         if local == kw or local.startswith(kw + ".") or local.startswith(kw + "-"):
@@ -558,6 +575,67 @@ def extract_impressum_person(text: str) -> str:
     return ""
 
 
+MAX_PAGE_BYTES = 2 * 1024 * 1024  # 正常企业官网远小于此；超出部分直接丢弃，防止超大页面占满内存
+PAGE_TOTAL_SECONDS = 40  # 单个网页的总时限，防止对方服务器一点点吐数据把整条队列拖住
+
+
+async def _get_page(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    """下载网页但最多只读 MAX_PAGE_BYTES；非文本内容（图片、安装包等）不下载正文"""
+    async with client.stream("GET", url) as resp:
+        ctype = resp.headers.get("content-type", "").lower()
+        chunks: List[bytes] = []
+        size = 0
+        if not ctype or any(k in ctype for k in ("text", "html", "xml", "json")):
+            async for chunk in resp.aiter_bytes():
+                chunks.append(chunk[: MAX_PAGE_BYTES - size])
+                size += len(chunks[-1])
+                if size >= MAX_PAGE_BYTES:
+                    break
+        headers = [(k, v) for k, v in resp.headers.multi_items() if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+        return httpx.Response(resp.status_code, headers=headers, content=b"".join(chunks), request=resp.request)
+
+
+def _parse_page(html: str, page_url: str, site_domain: str, root_url: str) -> Dict[str, Any]:
+    """解析一个网页：标题、邮箱、电话、值得继续看的站内链接、正文。耗 CPU，由调用方放到线程里执行，不阻塞其他账号"""
+    html = re.sub(r"data:[\w/+.\-]+;base64,[A-Za-z0-9+/=]+", "", html)  # 内嵌图片往往占大网页的绝大部分，先去掉再解析
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.string.strip()[:120] if soup.title and soup.title.string else ""
+    emails = extract_emails_from_html(html)
+    phone = extract_whatsapp_or_phone(html, soup)
+
+    # 挑选值得穿透的子链接（最高优先：供应商采购通道 seja-fornecedor / compras / proveedores / impressum / fale-conosco）
+    sub_urls: List[str] = []
+    seen_sub = {page_url.rstrip("/"), root_url.rstrip("/")}
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        anchor_txt = (a.get_text(" ", strip=True) or "")[:50]
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        try:
+            full_u = urljoin(page_url, href)
+        except ValueError:
+            continue  # 网页里写坏的链接
+        if extract_root_domain(full_u) != site_domain:
+            continue
+        norm_u = full_u.split("#")[0].rstrip("/")
+        if norm_u in seen_sub:
+            continue
+        combo = href + " " + anchor_txt
+        if CONTACT_LINK_PATTERNS.search(combo):
+            seen_sub.add(norm_u)
+            if re.search(r"fornecedor|compras|proveedor|einkauf|impressum", combo, re.I):
+                sub_urls.insert(0, full_u)
+            elif re.search(r"fale-conosco|contato|contact|kontakt|contacto|atendimento", combo, re.I):
+                sub_urls.insert(min(1, len(sub_urls)), full_u)
+            else:
+                sub_urls.append(full_u)
+
+    for tag in soup(["script", "style", "noscript", "svg"]):
+        tag.decompose()
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    return {"title": title, "emails": emails, "phone": phone, "sub_urls": sub_urls, "text": text}
+
+
 async def scrape_company_website(url: str) -> Dict[str, Any]:
     """
     抓取目标客户官网首页，并自动穿透最多 3 个联系方式/关于我们/Impressum 子页面，
@@ -584,10 +662,12 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
     contact_person = ""
     site_title = ""
 
+    ssl_ctx = build_compatible_ssl_context(verify=False)
     async with httpx.AsyncClient(
         timeout=13.0,
         follow_redirects=True,
-        verify=build_compatible_ssl_context(verify=False),
+        verify=ssl_ctx,
+        transport=public_only_transport(ssl_ctx),
         headers=headers,
     ) as client:
         resp = None
@@ -597,76 +677,40 @@ async def scrape_company_website(url: str) -> Dict[str, Any]:
         try_urls = [root_url] if root_url.rstrip("/") == url.rstrip("/") else [root_url, url]
         for try_u in try_urls:
             try:
-                r = await client.get(try_u)
+                r = await asyncio.wait_for(_get_page(client, try_u), PAGE_TOTAL_SECONDS)
                 if r.status_code < 400 and r.text:
                     resp = r
                     home_html = r.text
                     break
                 last_err = f"HTTP {r.status_code}"
             except Exception as exc:
-                last_err = str(exc)
+                last_err = str(exc) or "打开超时"
 
         if resp is None:
             return {"reachable": False, "error": last_err or "无法访问"}
 
-        soup = BeautifulSoup(home_html, "html.parser")
-        if soup.title and soup.title.string:
-            site_title = soup.title.string.strip()[:120]
+        home = await asyncio.to_thread(_parse_page, home_html, str(resp.url), site_domain, root_url)
+        site_title = home["title"]
+        all_raw_emails.extend(home["emails"])
+        phone_wa = home["phone"]
+        collected_texts.append(f"[首页标题: {site_title}] {home['text'][:2500]}")
 
-        all_raw_emails.extend(extract_emails_from_html(home_html))
-        phone_wa = extract_whatsapp_or_phone(home_html, soup)
-
-        # 挑选值得穿透的子链接（最高优先：供应商采购通道 seja-fornecedor / compras / proveedores / impressum / fale-conosco）
-        sub_urls: List[str] = []
-        seen_sub = {str(resp.url).rstrip("/"), root_url.rstrip("/")}
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            anchor_txt = (a.get_text(" ", strip=True) or "")[:50]
-            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-                continue
-            full_u = urljoin(str(resp.url), href)
-            if extract_root_domain(full_u) != site_domain:
-                continue
-            norm_u = full_u.split("#")[0].rstrip("/")
-            if norm_u in seen_sub:
-                continue
-            combo = href + " " + anchor_txt
-            if CONTACT_LINK_PATTERNS.search(combo):
-                seen_sub.add(norm_u)
-                if re.search(r"fornecedor|compras|proveedor|einkauf|impressum", combo, re.I):
-                    sub_urls.insert(0, full_u)
-                elif re.search(r"fale-conosco|contato|contact|kontakt|contacto|atendimento", combo, re.I):
-                    sub_urls.insert(min(1, len(sub_urls)), full_u)
-                else:
-                    sub_urls.append(full_u)
-
-        for tag in soup(["script", "style", "noscript", "svg"]):
-            tag.decompose()
-        home_text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:2500]
-        collected_texts.append(f"[首页标题: {site_title}] {home_text}")
-
-        for sub_u in sub_urls[:4]:
+        for sub_u in home["sub_urls"][:4]:
             try:
-                s_resp = await client.get(sub_u)
+                s_resp = await asyncio.wait_for(_get_page(client, sub_u), PAGE_TOTAL_SECONDS)
                 if s_resp.status_code < 400 and s_resp.text:
-                    s_html = s_resp.text
-                    all_raw_emails.extend(extract_emails_from_html(s_html))
-                    s_soup = BeautifulSoup(s_html, "html.parser")
-                    if not phone_wa:
-                        phone_wa = extract_whatsapp_or_phone(s_html, s_soup)
-                    for tag in s_soup(["script", "style", "noscript", "svg"]):
-                        tag.decompose()
-                    s_txt = re.sub(r"\s+", " ", s_soup.get_text(" ", strip=True))
-                    if not contact_person:
-                        contact_person = extract_impressum_person(s_txt)
-                    collected_texts.append(f"[子页 {sub_u}]: {s_txt[:1000]}")
+                    sub = await asyncio.to_thread(_parse_page, s_resp.text, str(s_resp.url), site_domain, root_url)
+                    all_raw_emails.extend(sub["emails"])
+                    phone_wa = phone_wa or sub["phone"]
+                    contact_person = contact_person or extract_impressum_person(sub["text"])
+                    collected_texts.append(f"[子页 {sub_u}]: {sub['text'][:1000]}")
             except Exception:
                 continue
 
     ranked = clean_and_rank_emails(all_raw_emails, site_domain)
     valid_emails = []
     for item in ranked[:6]:
-        if verify_email_mx(item["email"]):
+        if await asyncio.to_thread(verify_email_mx, item["email"]):
             valid_emails.append(item)
 
     best_email = valid_emails[0]["email"] if valid_emails else ""
@@ -700,6 +744,21 @@ def _sanitize_query_for_serper_free_tier(q: str) -> str:
     return cleaned
 
 
+class SerperAccountError(RuntimeError):
+    """Serper 额度用完或 Key 无效：继续换词搜索也不会成功，必须停下来提醒用户"""
+
+
+def _check_serper_account(resp: httpx.Response) -> None:
+    if resp.status_code < 400:
+        return
+    detail = (resp.text or "")[:200].strip()
+    low = detail.lower()
+    if "credit" in low or "quota" in low or resp.status_code == 402:
+        raise SerperAccountError(f"Serper 搜索额度已用完 (HTTP {resp.status_code}: {detail})")
+    if resp.status_code in (401, 403) or "unauthorized" in low or "api key" in low:
+        raise SerperAccountError(f"Serper Key 无效或已停用 (HTTP {resp.status_code}: {detail})")
+
+
 async def serper_google_search(
     query: str, api_key: str, mode: str = "google_web", gl: str = "de", hl: str = "de", num: int = 10, start_page: int = 1
 ) -> List[Dict[str, Any]]:
@@ -719,8 +778,10 @@ async def serper_google_search(
         if start_page > 1:
             payload["page"] = start_page
         resp = await smart_http_request("POST", "https://google.serper.dev/places", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=payload)
+        _check_serper_account(resp)
         if resp.status_code == 400:
             resp = await smart_http_request("POST", "https://google.serper.dev/places", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json={"q": clean_map_q, "gl": gl})
+            _check_serper_account(resp)
         resp.raise_for_status()
         data = resp.json()
         for item in data.get("places", []):
@@ -747,6 +808,7 @@ async def serper_google_search(
                 payload["page"] = page_no
 
             resp = await smart_http_request("POST", "https://google.serper.dev/search", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=payload)
+            _check_serper_account(resp)
             if resp.status_code == 400:
                 # 免费账号拒绝了复杂语法（引号/排除符/翻页等），立即清洗为纯自然搜索词自动无感重试
                 fallback_q = _sanitize_query_for_serper_free_tier(active_q)
@@ -757,6 +819,7 @@ async def serper_google_search(
                 if page_no > 1:
                     retry_payload["page"] = page_no
                 resp = await smart_http_request("POST", "https://google.serper.dev/search", proxy_setting=proxy_cfg, timeout=18.0, headers=headers, json=retry_payload)
+                _check_serper_account(resp)
 
             resp.raise_for_status()
             data = resp.json()
@@ -781,11 +844,37 @@ async def serper_google_search(
     return results
 
 
+def _brand_label(domain: str) -> str:
+    """取主域名里的品牌部分：shop.alpha-casa.com.br -> alphacasa"""
+    return re.sub(r"[^a-z0-9]", "", extract_registrable_domain(domain).split(".")[0])
+
+
+def is_email_of_company(email_addr: str, site_domain: str, official_emails: Optional[List[str]] = None) -> bool:
+    """
+    搜索引擎摘要里常混着别家公司的邮箱，只认与这家客户有关联的：
+    同一主域名、同品牌不同后缀（集团域名）、官网上公布过的域名，或名称里带品牌的公共邮箱。
+    """
+    local, _, dom = (email_addr or "").strip().lower().partition("@")
+    if not local or not dom:
+        return False
+    brand, mail_brand = _brand_label(site_domain), _brand_label(dom)
+    if is_public_mail_domain(dom):
+        return len(brand) >= 4 and brand in re.sub(r"[^a-z0-9]", "", local)
+    if extract_registrable_domain(dom) == extract_registrable_domain(site_domain) or (len(brand) >= 3 and brand == mail_brand):
+        return True
+    if min(len(brand), len(mail_brand)) >= 5 and (brand in mail_brand or mail_brand in brand):
+        return True
+    return extract_registrable_domain(dom) in {
+        extract_registrable_domain(e.split("@")[-1]) for e in official_emails or [] if "@" in e
+    }
+
+
 async def deep_hunt_emails_via_google(
-    domain: str, api_key: str, gl: str = "us"
+    domain: str, api_key: str, gl: str = "us", official_emails: Optional[List[str]] = None
 ) -> List[Dict[str, Any]]:
     """
-    全网猎头补刀大招（兼容 Serper 免费账号规则，不使用被免费层拦截的 @ / OR / 引号算子）
+    全网猎头补刀大招（兼容 Serper 免费账号规则，不使用被免费层拦截的 @ / OR / 引号算子）。
+    只返回确属这家客户的邮箱；Serper 额度用完或 Key 失效时抛出 SerperAccountError。
     """
     if not domain or not api_key:
         return []
@@ -807,19 +896,24 @@ async def deep_hunt_emails_via_google(
                 headers=headers,
                 json={"q": q, "gl": gl, "num": 10},
             )
+            _check_serper_account(resp)
             if resp.status_code == 200:
                 for item in resp.json().get("organic", []):
                     blob = f"{item.get('title', '')} {item.get('snippet', '')}"
-                    raw_found.extend(extract_emails_from_html(blob))
+                    raw_found.extend(
+                        e for e in extract_emails_from_html(blob) if is_email_of_company(e, domain, official_emails)
+                    )
             if raw_found:
                 break
+    except SerperAccountError:
+        raise
     except Exception:
         return []
 
     ranked = clean_and_rank_emails(raw_found, domain)
     verified = []
     for it in ranked[:6]:
-        if verify_email_mx(it["email"]):
+        if await asyncio.to_thread(verify_email_mx, it["email"]):
             verified.append(it)
     return verified
 

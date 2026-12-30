@@ -1,6 +1,7 @@
 import json
 import re
 import sqlite3
+import unicodedata
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -217,6 +218,18 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id);
+            CREATE INDEX IF NOT EXISTS idx_messages_lead_id_desc ON messages(lead_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_dir_created ON messages(direction, created_at);
+
+            CREATE TABLE IF NOT EXISTS send_journal (
+                lead_id INTEGER PRIMARY KEY,
+                account_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                message_id TEXT DEFAULT '',
+                boot_id TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS activity_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -254,6 +267,9 @@ def init_db() -> None:
         _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "reply_handled", "INTEGER DEFAULT 0")
+        # 单个客户处理失败的次数与下次重试时间：避免一家出错卡住整条队列
+        _ensure_column(conn, "leads", "fail_count", "INTEGER DEFAULT 0")
+        _ensure_column(conn, "leads", "retry_after", "TEXT DEFAULT ''")
         _ensure_column(conn, "messages", "ai_draft_subject", "TEXT DEFAULT ''")
         _ensure_column(conn, "messages", "ai_draft_reply_cn", "TEXT DEFAULT ''")
         _ensure_column(conn, "messages", "extracted_referral_name", "TEXT DEFAULT ''")
@@ -289,7 +305,7 @@ def init_db() -> None:
                         "",
                         "",
                         "",
-                        "请点击左上角【编辑产品图册与卖点】，上传您的产品 PDF 图册或填入官网网址，AI 将自动提炼核心卖点与海外品类词。",
+                        "请打开左侧「产品资料」，上传您的产品 PDF 图册或填入官网网址，AI 将自动提炼核心卖点与海外品类词。",
                         json.dumps(["美国", "德国", "波兰", "巴西", "墨西哥", "英国"], ensure_ascii=False),
                         "纯文本短邮件：采购/老板邮箱直推源头工厂核心优势并询问是否发送最新产品目录；销售/同事邮箱采用3句话礼貌请求引荐采购负责人。",
                         "{SENDER_NAME} | {SENDER_TITLE}\nYour Company Name",
@@ -416,18 +432,47 @@ MULTI_PART_TLDS = {
 }
 
 
+# 国家后缀下的二级公共后缀（co.kr、com.eg…）：它们不是公司域名，前面再加一段才是一家公司
+SECOND_LEVEL_LABELS = {
+    "ac", "biz", "co", "com", "edu", "gob", "gov", "ind", "info", "ltd", "ne", "net", "nom", "or", "org", "plc", "web",
+}
+# 公共邮箱品牌：覆盖 hotmail.fr、yahoo.es、outlook.com.br 等各国后缀
+WEBMAIL_BRANDS = {
+    "126", "163", "abv", "aol", "bigpond", "bk", "daum", "free", "gmail", "gmx", "googlemail", "hanmail", "hotmail",
+    "icloud", "inbox", "laposte", "live", "mail", "me", "msn", "naver", "op", "outlook", "proton", "protonmail", "qq",
+    "rambler", "rediffmail", "seznam", "sfr", "yahoo", "yandex", "ymail", "zoho",
+}
+
+
 def extract_registrable_domain(domain: str) -> str:
-    """提取可注册主根域名（如 shop.plastrio.com.br -> plastrio.com.br，b2b.wuerth.de -> wuerth.de）"""
-    dom = (domain or "").strip().lower().lstrip(".")
+    """提取可注册主根域名（如 shop.plastrio.com.br -> plastrio.com.br，b2b.wuerth.de -> wuerth.de，www.beta.co.kr -> beta.co.kr）"""
+    dom = (domain or "").strip().lower().strip(".")
     if dom.startswith("www."):
         dom = dom[4:]
     parts = [p for p in dom.split(".") if p]
     if len(parts) <= 2:
         return ".".join(parts)
     last_two = f"{parts[-2]}.{parts[-1]}"
-    if last_two in MULTI_PART_TLDS and len(parts) >= 3:
+    if last_two in MULTI_PART_TLDS or (parts[-2] in SECOND_LEVEL_LABELS and len(parts[-1]) == 2):
         return ".".join(parts[-3:])
     return last_two
+
+
+def is_public_mail_domain(mail_domain: str) -> bool:
+    """gmail.com、hotmail.es、outlook.com.br 等人人可注册的公共邮箱：后缀相同不代表同一家公司"""
+    dom = (mail_domain or "").strip().lower()
+    if dom in PUBLIC_FREE_MAIL_DOMAINS:
+        return True
+    return extract_registrable_domain(dom).split(".")[0] in WEBMAIL_BRANDS
+
+
+# 搜索结果标题常被截成「Contact Us」「Início」这类栏目名，不是公司名，不能拿来判重
+_GENERIC_PAGE_TITLES = {
+    "homepage", "homepages", "contact", "contactus", "contato", "contacto", "kontakt", "aboutus", "about", "sobre",
+    "sobrenos", "nosotros", "quienessomos", "quemsomos", "inicio", "startseite", "accueil", "products", "produtos",
+    "productos", "produkte", "catalog", "catalogo", "wholesale", "atacado", "mayoreo", "hurtownia", "impressum",
+    "onas", "welcome", "bienvenido", "bienvenidos", "official", "officialwebsite", "onlineshop", "onlinestore",
+}
 
 
 def _normalize_company_key(company_name: str) -> str:
@@ -481,7 +526,7 @@ def check_company_peer_collision(domain: str = "", email_addr: str = "") -> Opti
                 ).fetchone()
                 if hit_m:
                     return "公司防撞单保护：该买家邮箱已由本司其他通道联系过，为防撞单已自动跳过"
-                if mail_dom and mail_dom not in PUBLIC_FREE_MAIL_DOMAINS:
+                if mail_dom and not is_public_mail_domain(mail_dom):
                     hit_corp = conn.execute(
                         "SELECT 1 FROM leads WHERE lower(email) LIKE ? AND status != 'filtered' LIMIT 1",
                         (f"%@{mail_dom}",),
@@ -519,7 +564,7 @@ def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_
         if exact:
             return f"邮箱 {em} 已存在于客户【{exact['company_name']}】"
 
-        if mail_dom and mail_dom not in PUBLIC_FREE_MAIL_DOMAINS:
+        if mail_dom and not is_public_mail_domain(mail_dom):
             corp = conn.execute(
                 """
                 SELECT company_name, email FROM leads
@@ -542,6 +587,9 @@ def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_
     reg_dom = extract_registrable_domain(clean_dom)
     clean_name = (company_name or "").strip().lower()
     norm_name = _normalize_company_key(clean_name)
+    plain_title = "".join(ch for ch in unicodedata.normalize("NFKD", clean_name) if ch.isascii() and ch.isalnum())
+    if plain_title in _GENERIC_PAGE_TITLES:
+        clean_name = norm_name = ""
 
     with get_conn() as conn:
         if clean_dom:
@@ -598,7 +646,7 @@ def check_already_contacted_before_send(
             if other_same:
                 return f"邮箱 {em} 已有发信/拉黑历史（客户：{other_same['company_name']} [{other_same['status']}]）"
 
-            if mail_dom and mail_dom not in PUBLIC_FREE_MAIL_DOMAINS:
+            if mail_dom and not is_public_mail_domain(mail_dom):
                 corp_sent = conn.execute(
                     """
                     SELECT company_name, email, status FROM leads

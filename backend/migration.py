@@ -16,7 +16,13 @@ from .config import (
     get_uploads_dir,
     is_cloud_mode,
 )
-from .crypto_store import SECRET_SETTING_KEYS, decrypt_secret_with_key, encrypt_secret, get_master_key_file
+from .crypto_store import (
+    SECRET_SETTING_KEYS,
+    decrypt_secret_with_key,
+    encrypt_secret,
+    get_master_key_file,
+    read_master_key_file,
+)
 from .database import (
     add_log,
     extract_registrable_domain,
@@ -349,8 +355,7 @@ def import_bundle_merge(zip_bytes: bytes) -> Dict[str, Any]:
         _safe_extract_bundle(zip_bytes, tmp_dir)
         src_root = _find_extracted_root(tmp_dir)
         src_db = src_root / "outreach.db"
-        src_key_file = src_root / ".master.key"
-        src_master_key = src_key_file.read_bytes().strip()[:32] if src_key_file.is_file() else b""
+        src_master_key = read_master_key_file(src_root / ".master.key")
 
         # 先把源图册与附件文件拷贝到当前工作空间（不覆盖同名旧文件）
         for sub_name, target_sub in (("uploads", uploads_dir), ("attachments", attachments_dir)):

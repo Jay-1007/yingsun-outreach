@@ -15,12 +15,25 @@ def get_master_key_file() -> Path:
     return get_data_dir() / ".master.key"
 
 
+def read_master_key_file(key_file: Path) -> bytes:
+    """
+    读取密钥文件；不存在或长度不足时返回空。
+    密钥是 32 个随机字节，首尾可能恰好是空格或换行，绝不能直接 strip，否则约 4.6% 的新密钥会被当成无效而重新生成；
+    只有长度不是 32（例如手工复制时多带了换行）才去掉首尾空白
+    """
+    if not key_file.is_file():
+        return b""
+    raw = key_file.read_bytes()
+    if len(raw) != 32:
+        raw = raw.strip()[:32]
+    return raw if len(raw) == 32 else b""
+
+
 def _get_master_key() -> bytes:
     key_file = get_master_key_file()
-    if key_file.exists():
-        raw = key_file.read_bytes().strip()
-        if len(raw) >= 32:
-            return raw[:32]
+    saved = read_master_key_file(key_file)
+    if saved:
+        return saved
     key = secrets.token_bytes(32)
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_bytes(key)

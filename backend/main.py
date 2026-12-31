@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import sys
 import time
@@ -12,6 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 import openpyxl
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -22,6 +24,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from .ai_engine import (
     analyze_own_website,
@@ -2569,6 +2572,85 @@ async def api_generate_buyer_pitch(lead_id: int, req: BuyerPitchReq):
     }
 
 
+# ---- 回复附件：选好文件就先单独上传，点发送时只带编号，页面才能显示真实进度 ----
+REPLY_UPLOAD_MAX_MB = 50
+_REPLY_UPLOAD_KEEP_SECONDS = 24 * 3600
+
+
+def _reply_upload_root() -> Path:
+    return get_data_dir() / "upload_tmp"
+
+
+def _safe_attachment_name(raw: str) -> str:
+    """只留文件名本身，换掉各系统不允许的字符；按 UTF-8 最长 180 字节截断并保留扩展名"""
+    name = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', "_", (raw or "")[:1000].replace("\\", "/").rsplit("/", 1)[-1]).strip(" .")
+    suffix = Path(name).suffix[:20]
+    stem = name[: len(name) - len(Path(name).suffix)]
+    while len((stem + suffix).encode("utf-8", "ignore")) > 180:
+        stem = stem[:-1]
+    return stem + suffix
+
+
+def _prune_reply_uploads(root: Path) -> None:
+    """清掉一天前上传、却一直没有发出的附件"""
+    if not root.is_dir():
+        return
+    cutoff = time.time() - _REPLY_UPLOAD_KEEP_SECONDS
+    for fp in root.iterdir():
+        try:
+            if fp.stat().st_mtime < cutoff:
+                shutil.rmtree(fp, ignore_errors=True) if fp.is_dir() else fp.unlink()
+        except OSError:
+            continue
+
+
+def _find_reply_upload(upload_id: str) -> Optional[Path]:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id or ""):
+        return None
+    folder = _reply_upload_root() / upload_id
+    return next((fp for fp in folder.iterdir() if fp.is_file()), None) if folder.is_dir() else None
+
+
+@app.post("/api/reply_uploads")
+async def api_upload_reply_attachment(request: Request):
+    """请求体就是文件本身，边收边写盘；全部收完才返回编号，中途断开不留半个文件"""
+    name = _safe_attachment_name(unquote(request.headers.get("x-file-name", "")))
+    if not name:
+        raise HTTPException(400, "没有收到文件名，请重新选择文件")
+    root = _reply_upload_root()
+    root.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(_prune_reply_uploads, root)
+    upload_id = secrets.token_hex(16)
+    part = root / f"{upload_id}.part"
+    size = 0
+    try:
+        with part.open("wb") as fh:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > REPLY_UPLOAD_MAX_MB * 1024 * 1024:
+                    raise HTTPException(413, f"单个附件不能超过 {REPLY_UPLOAD_MAX_MB}MB")
+                if chunk:
+                    await asyncio.to_thread(fh.write, chunk)
+        if size == 0:
+            raise HTTPException(400, "这个文件是空的，请换一个")
+        folder = root / upload_id
+        folder.mkdir()
+        part.replace(folder / name)
+    except ClientDisconnect:
+        return Response(status_code=204)  # 用户取消或断网，对方已收不到应答
+    finally:
+        part.unlink(missing_ok=True)
+    return {"id": upload_id, "name": name, "size": size}
+
+
+@app.delete("/api/reply_uploads/{upload_id}")
+async def api_drop_reply_attachment(upload_id: str):
+    fp = _find_reply_upload(upload_id)
+    if fp is not None:
+        await asyncio.to_thread(shutil.rmtree, fp.parent, True)
+    return {"ok": True}
+
+
 @app.post("/api/inbox/{lead_id}/reply")
 async def api_send_manual_reply(
     lead_id: int,
@@ -2580,6 +2662,7 @@ async def api_send_manual_reply(
     use_default_catalog: str = Form("0"),
     attachment: Optional[UploadFile] = File(None),
     attachments: List[UploadFile] = File(default=[]),
+    uploaded_ids: str = Form(""),
 ):
     to_list = parse_email_address_list(to_email)
     if not to_list:
@@ -2651,6 +2734,21 @@ async def api_send_manual_reply(
                 seen_att_names.add(safe_name.lower())
                 total_att_bytes += len(raw_b)
 
+        # 3. 已提前上传好的附件。发出后立即移走，所以同一批附件不会因为重复点击再发一次
+        uploaded: List[Tuple[Path, str]] = []
+        for uid in dict.fromkeys(x.strip() for x in uploaded_ids.split(",") if x.strip()):
+            fp = _find_reply_upload(uid)
+            if fp is None:
+                raise HTTPException(400, "有附件已经失效，可能已随上一封回复发出。请先看看这里有没有那封回复，没有再重新添加附件")
+            fname, n = fp.name, 2
+            while fname.lower() in seen_att_names:
+                fname, n = f"{fp.stem} ({n}){fp.suffix}", n + 1
+            seen_att_names.add(fname.lower())
+            uploaded.append((fp, fname))
+            att_paths.append((fp, fname))
+            att_names.append(fname)
+            total_att_bytes += fp.stat().st_size
+
         last_in_sender = ((last_in["sender"] if last_in else "") or "").strip().lower()
         orig_lead_email = (lead.get("email") or "").strip().lower()
         # 若收件人是客户转介绍的新采购邮箱（与刚才回信的业务员/客服及原联系邮箱均不同），作为全新直达采购邮件发送：不强加 Re:，也不挂旧客服线程 In-Reply-To！
@@ -2680,6 +2778,13 @@ async def api_send_manual_reply(
             raise HTTPException(502, "发送途中连接中断，客户可能已经收到这封回复。请先到邮箱的「已发送」里核对，确认没有再重发")
         except Exception as exc:
             raise HTTPException(500, f"回复邮件发送失败: {exc}")
+
+        for fp, fname in uploaded:
+            try:
+                fp.replace(lead_att_dir / fname)
+            except OSError as exc:
+                add_log("附件存档", f"附件 {fname} 已随信发出，但没能存档：{exc}", "warn")
+            await asyncio.to_thread(shutil.rmtree, fp.parent, True)
 
         recipient_display = ", ".join(to_list) + (f" (抄送: {', '.join(cc_list)})" if cc_list else "")
         with get_conn() as conn:

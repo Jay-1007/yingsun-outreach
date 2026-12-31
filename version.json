@@ -1,10 +1,12 @@
 {
-  "version": "1.8.1",
+  "version": "1.8.2",
   "platform": "windows-x64",
-  "build_date": "2026-12-30",
+  "build_date": "2026-12-31",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
+    "上传附件时显示真实进度，可以取消，没传上可以重试；上传图册、海关表格和数据包也显示百分比",
+    "发送回复时按钮会锁住，连点几下也只发一封",
     "修复新账号第一次保存的密钥或邮箱密码偶尔失效、需要重新填写的问题",
     "界面重新设计，首页集中显示要你处理的事，手机上也能用",
     "客户换邮箱回信也能收到，收不到信的邮箱会提醒",
@@ -21,7 +23,7 @@
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
     "backend/database.py": "c35f04fb7c6fb026793e401d5f6b7e72cc533b51be7e41290d993150bd4356ec",
     "backend/mailer.py": "8a97cb9bf2be2af4fda84a89d214b9eb2f66d0708651ebd3c894f3f7ca523546",
-    "backend/main.py": "06870848df413445b848cb4a7c120d8cef8119a1417c70e0b6f388e68d2ee98b",
+    "backend/main.py": "83ec2c7bc33f7b3681e74c14350ad4b255f3ac886a5ebb8849ff698fe10124fd",
     "backend/migration.py": "69323efef73c38f50e23301f0cc4bfc737e7d357f1510763e03e41cb6bd00c24",
     "backend/net_helper.py": "2ee0c9ca2e532b3d88c5c89803ba83a2a2c5c511a9fc8c1707158d30fce41607",
     "backend/scraper.py": "98d70ca14c9db08e6389e4d8dbeb88b649493ea842603c027b29333aed621de2",
@@ -29,6 +31,6 @@
     "backend/worker.py": "630f4eedd7c7f8391dd435d1cc3aaab5cfd4e718069bbdfa65469539cd3d089a",
     "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
     "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
-    "frontend/index.html": "962b3245e2d67016132a0dca5c1ade5d67d82585f7c548c1309ac28029987337"
+    "frontend/index.html": "34fa9c15c13be64fec0e7ad1e0189e947331a3c985c0b16859e935c144f3c05d"
   }
 }

@@ -344,7 +344,24 @@
     .msgs .letter { margin-top: 0; }
     .msg-out { background: var(--subtle); border-color: transparent; }
     .attach { display: inline-flex; align-items: center; gap: 6px; }
-    .file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; background: var(--track); border-radius: 8px; font-size: 13px; }
+    .file-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 3px 4px 3px 10px; background: var(--track); border-radius: 8px; font-size: 13px; }
+    #repAttachmentList { min-width: 0; max-width: 100%; }
+    .file-chip .name { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-chip .state { flex-shrink: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .file-chip .btn { min-height: 26px; padding: 0 6px; }
+    .file-chip > .ic { color: var(--success); }
+    .file-chip.failed { background: var(--danger-soft); }
+    .file-chip.failed .state, .file-chip.failed > .ic { color: var(--danger); }
+    .ring { width: 18px; height: 18px; flex-shrink: 0; transform: rotate(-90deg); fill: none; stroke-width: 3; }
+    .ring circle { stroke: var(--border); }
+    .ring .fg { stroke: var(--primary); stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.2s; }
+    .ring.busy { animation: ring-spin 0.9s linear infinite; }
+    .ring.busy .fg { stroke-dashoffset: 72; }
+    .btn .ring circle { stroke: rgba(255, 255, 255, 0.35); }
+    .btn .ring .fg { stroke: #fff; }
+    @keyframes ring-spin { to { transform: rotate(270deg); } }
+    .send-note { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+    .send-note.bad { color: var(--danger); }
 
     .note-warn { margin-top: 24px; padding: 20px 22px; border-radius: 16px; background: var(--warn-soft); line-height: 1.7; }
     .note-warn .row { margin-top: 14px; }
@@ -554,6 +571,10 @@
       .letter-field { flex-wrap: wrap; gap: 0 10px; }
       .letter-field .lf-side { flex: 1 1 100%; text-align: left; padding: 0 0 10px 54px; }
       .letter-foot > .btn { width: 100%; }
+      .letter-foot > .row { min-width: 0; max-width: 100%; }
+      .file-chip { width: 100%; flex-wrap: wrap; padding: 6px 4px 6px 10px; row-gap: 0; }
+      .file-chip .name { flex: 1 1 0; max-width: none; }
+      .file-chip .state { order: 5; flex: 1 0 100%; padding-left: 26px; white-space: normal; }
 
       .set-nav { margin: 0 -18px; padding: 0 18px; }
       .form-2, .form-3 { grid-template-columns: minmax(0, 1fr); }
@@ -580,7 +601,7 @@
       .toast { top: auto; bottom: 24px; width: calc(100vw - 32px); }
       .update-popup { left: 12px; right: 12px; bottom: 12px; width: auto; }
     }
-    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .ring.busy { animation-duration: 3s; } }
 </style>
 </head>
 <body>
@@ -742,7 +763,7 @@
           <b>让 AI 自动填写</b>
           <p class="hint" style="margin:2px 0 14px;">上传图册，或读取官网，下面的内容会自动填好。</p>
           <input id="catalogUploadInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style="display:none;" onchange="uploadProductCatalog(this)" />
-          <div class="row"><button class="btn btn-secondary" onclick="document.getElementById('catalogUploadInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>上传图册</button><span id="pmCatalogBadge" class="hint"></span></div>
+          <div class="row"><button id="btnUploadCatalog" class="btn btn-secondary" onclick="document.getElementById('catalogUploadInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>上传图册</button><span id="pmCatalogBadge" class="hint"></span></div>
           <div class="joined" style="margin-top:10px;"><input id="pmOwnWeb" class="input" aria-label="官网网址" placeholder="官网网址，没有就留空" /><button class="btn btn-secondary" onclick="analyzeMyWebsite()">读取官网</button></div>
         </div>
         <div class="form" style="gap:18px;">
@@ -937,7 +958,7 @@
             <p class="hint">上传海关提单表格，系统会去掉货代，找到买家现在的官网和邮箱，评级后排队发信。</p>
             <div>
               <input id="customsFileInput" type="file" accept=".xlsx,.xlsm,.csv" style="display:none;" onchange="uploadCustomsExcel(this)" />
-              <button class="btn btn-primary" onclick="document.getElementById('customsFileInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>上传 Excel 或 CSV</button>
+              <button id="btnUploadCustoms" class="btn btn-primary" onclick="document.getElementById('customsFileInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>上传 Excel 或 CSV</span></button>
             </div>
           </div>
           <div id="customsBatchSummary" class="figures">
@@ -1839,11 +1860,17 @@
       const pid = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 1;
       const fd = new FormData();
       fd.append('file', inputEl.files[0]);
-      showToast('正在看图册，大约 5–10 秒…');
+      inputEl.value = '';
+      const btn = document.getElementById('btnUploadCatalog');
+      const badge = document.getElementById('pmCatalogBadge');
+      const oldBadge = badge.textContent;
+      btn.disabled = true;
+      badge.textContent = '正在上传 0%';
       try {
-        const resp = await fetch(`/api/products/${pid}/analyze_catalog`, { method: 'POST', body: fd });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || '解析图册失败');
+        const data = await uploadWithProgress(`/api/products/${pid}/analyze_catalog`, fd, {
+          onProgress: (sent, total) => { badge.textContent = sent >= total ? '上传完了，AI 正在看图册，大约 5–10 秒…' : `正在上传 ${uploadPercentText(sent, total)}`; }
+        }).promise;
+        badge.textContent = oldBadge;
         const a = data.analysis || {};
         if (a.category_en) document.getElementById('pmCatEn').value = a.category_en;
         if (a.selling_points) document.getElementById('pmPoints').value = a.selling_points;
@@ -1853,11 +1880,13 @@
         if (data.catalog_saved_name) {
           document.getElementById('pmCatalogBadge').textContent = `当前图册：${data.catalog_saved_name}`;
         }
-        inputEl.value = '';
         showToast('图册读完了，品类和卖点已填好，确认后点保存');
         refreshOverview();
       } catch (e) {
+        badge.textContent = oldBadge;
         showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
       }
     }
 
@@ -1917,17 +1946,23 @@
       if (!inputEl.files || !inputEl.files[0]) return;
       const fd = new FormData();
       fd.append('file', inputEl.files[0]);
-      showToast('正在读取表格并去重…');
+      inputEl.value = '';
+      const btn = document.getElementById('btnUploadCustoms');
+      const label = btn.querySelector('span');
+      btn.disabled = true;
+      label.textContent = '正在上传 0%';
       try {
-        const resp = await fetch('/api/customs/upload', { method: 'POST', body: fd });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || '导入失败');
+        const data = await uploadWithProgress('/api/customs/upload', fd, {
+          onProgress: (sent, total) => { label.textContent = sent >= total ? '正在读取表格并去重…' : `正在上传 ${uploadPercentText(sent, total)}`; }
+        }).promise;
         showToast(`已导入，${data.added} 家买家正在联网核实`);
-        inputEl.value = '';
         loadCustomsData();
         refreshOverview();
       } catch (e) {
         showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        label.textContent = '上传 Excel 或 CSV';
       }
     }
 
@@ -2758,17 +2793,17 @@
             <div class="letter-foot">
               <div class="row">
                 <input id="repAttachment" type="file" multiple style="display:none;" onchange="handleReplyFileSelect(this)" />
-                <button type="button" class="btn btn-secondary" onclick="document.getElementById('repAttachment').click()"><svg class="ic" aria-hidden="true"><use href="#i-clip"/></svg>添加附件</button>
+                <button id="btnAddAttachment" type="button" class="btn btn-secondary" onclick="document.getElementById('repAttachment').click()"><svg class="ic" aria-hidden="true"><use href="#i-clip"/></svg>添加附件</button>
                 <div id="repAttachmentList" class="row"></div>
                 ${lead.catalog_pdf_name ? `<label class="check" style="font-size:13.5px;"><input id="repUseDefaultCat" type="checkbox" checked /><span>附上产品图册 ${escapeHtml(lead.catalog_pdf_name)}</span></label>` : ''}
                 <label class="check" style="font-size:13.5px;"><input id="repLiveAutoSync" type="checkbox" checked /><span>边写边译</span></label>
               </div>
-              <button class="btn btn-primary btn-lg" onclick="sendManualReply(${lead.id})">发送回复</button>
+              <button id="btnSendReply" data-lead-id="${lead.id}" class="btn btn-primary btn-lg" onclick="sendManualReply(${lead.id})"><svg class="ring busy" viewBox="0 0 18 18" aria-hidden="true" style="display:none;">${RING_SVG}</svg><span>发送回复</span></button>
+              <div id="repSendNote" class="send-note" role="status" hidden></div>
             </div>
           </section>
         `;
-        window._replySelectedFiles = [];
-        renderReplySelectedFiles();
+        resetReplyFiles(lead.id);
         initLiveReplyTranslation(lead.id);
         // 自动补译当前会话中任何因历史网络波动未成功译成中文的客户来信！
         msgs.filter(m => m.direction === 'inbound' && m.needs_translation).forEach(m => {
@@ -3005,46 +3040,202 @@
       inp.focus();
     }
 
-    window._replySelectedFiles = [];
-
     function formatFileSizeJs(bytes) {
       if (!bytes || bytes < 1024) return (bytes || 0) + ' B';
       if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
       return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
     }
 
+    const UPLOAD_STALL_MS = 45000;
+
+    // 带真实进度的上传：onProgress(已传字节, 总字节)。fetch 看不到上传进度，所以用 XMLHttpRequest。
+    // 45 秒没有任何进展就当作断网；quickReply 表示传完后服务器会马上应答，等应答也按这个时间算
+    function uploadWithProgress(url, body, { headers = {}, onProgress, quickReply = false } = {}) {
+      const xhr = new XMLHttpRequest();
+      let timer = null;
+      let last = 0;
+      const promise = new Promise((resolve, reject) => {
+        const watch = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => { reject(new Error('网络没有反应，请重试')); xhr.abort(); }, UPLOAD_STALL_MS);
+        };
+        xhr.upload.onload = () => { if (!quickReply) clearTimeout(timer); };
+        xhr.onloadend = () => clearTimeout(timer);
+        xhr.open('POST', url);
+        Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+        xhr.upload.onprogress = e => {
+          if (e.loaded !== last) watch();
+          last = e.loaded;
+          if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+        };
+        xhr.onload = () => {
+          let data = {};
+          try { data = JSON.parse(xhr.responseText); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+          if (xhr.status === 401 && window._isCloudMode) showCloudLoginOverlay();
+          reject(new Error(typeof data.detail === 'string' ? data.detail : `上传失败（${xhr.status}）`));
+        };
+        xhr.onerror = () => reject(new Error('连接中断，请重试'));
+        xhr.onabort = () => reject(new Error('已取消'));
+        watch();
+        xhr.send(body);
+      });
+      return { promise, abort: () => xhr.abort() };
+    }
+
+    function uploadPercentText(sent, total) {
+      return `${Math.floor(sent / total * 100)}%（${formatFileSizeJs(sent)} / ${formatFileSizeJs(total)}）`;
+    }
+
+    const RING_SVG = '<circle cx="9" cy="9" r="7" /><circle class="fg" cx="9" cy="9" r="7" pathLength="100" />';
+    const REPLY_FILE_MAX_MB = 50;
+
+    // 回复附件：选好就开始上传，点发送时只带编号。
+    // 每一项 { key, file, state: 'up' 上传中 | 'done' 已传完 | 'fail' 没传上, sent, id, err, abort, ready }
+    let _replyFiles = [];
+    let _replyFilesLeadId = null;
+    let _replyFileSeq = 0;
+    const _replySending = new Map();  // 正在发送的会话 -> { files, stage: 'wait' 等附件 | 'send' 发信中 }
+
+    function startReplyUpload(item) {
+      Object.assign(item, { state: 'up', sent: 0, err: '', id: '' });
+      const job = uploadWithProgress('/api/reply_uploads', item.file, {
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(item.file.name) },
+        quickReply: true,
+        onProgress: sent => { item.sent = Math.min(sent, item.file.size); paintReplyFile(item); }
+      });
+      item.abort = job.abort;
+      item.ready = job.promise.then(
+        data => { item.id = data.id; item.state = 'done'; if (item.dropped) dropReplyUpload(item); },
+        err => { item.state = 'fail'; item.err = err.message.replace('，请重试', ''); }
+      ).then(renderReplyFiles);
+    }
+
+    function dropReplyUpload(item) {
+      item.dropped = true;
+      if (item.state === 'up') item.abort();
+      else if (item.id) fetch(`/api/reply_uploads/${item.id}`, { method: 'DELETE' }).catch(() => {});
+    }
+
     function handleReplyFileSelect(inputEl) {
       if (!inputEl || !inputEl.files) return;
-      const list = window._replySelectedFiles || [];
-      for (const f of Array.from(inputEl.files)) {
-        if (!list.some(x => x.name === f.name && x.size === f.size)) {
-          list.push(f);
-        }
+      for (const file of Array.from(inputEl.files)) {
+        if (_replyFiles.some(x => x.file.name === file.name && x.file.size === file.size)) continue;
+        if (!file.size) { showToast(`${file.name} 是空文件，没有添加`, true); continue; }
+        if (file.size > REPLY_FILE_MAX_MB * 1024 * 1024) { showToast(`${file.name} 超过 ${REPLY_FILE_MAX_MB}MB，没有添加`, true); continue; }
+        const item = { key: ++_replyFileSeq, file };
+        _replyFiles.push(item);
+        startReplyUpload(item);
       }
-      window._replySelectedFiles = list;
       inputEl.value = '';
-      renderReplySelectedFiles();
+      renderReplyFiles();
     }
 
-    function removeReplyFile(idx) {
-      const list = window._replySelectedFiles || [];
-      if (idx >= 0 && idx < list.length) {
-        list.splice(idx, 1);
+    function removeReplyFile(key) {
+      const i = _replyFiles.findIndex(x => x.key === key);
+      if (i < 0) return;
+      dropReplyUpload(_replyFiles[i]);
+      _replyFiles.splice(i, 1);
+      renderReplyFiles();
+    }
+
+    function retryReplyFile(key) {
+      const item = _replyFiles.find(x => x.key === key);
+      if (item && item.state === 'fail') { startReplyUpload(item); renderReplyFiles(); }
+    }
+
+    // 打开会话时调用：同一会话保留已选附件；换了客户就取消并清掉，正在发送的除外
+    function resetReplyFiles(leadId) {
+      if (_replyFilesLeadId !== leadId) {
+        if (![..._replySending.values()].some(j => j.files === _replyFiles)) _replyFiles.forEach(dropReplyUpload);
+        _replyFiles = _replySending.has(leadId) ? _replySending.get(leadId).files : [];
+        _replyFilesLeadId = leadId;
       }
-      window._replySelectedFiles = list;
-      renderReplySelectedFiles();
+      renderReplyFiles();
+      paintReplyNote();
     }
 
-    function renderReplySelectedFiles() {
+    function replyFileStateText(item) {
+      if (item.state === 'done') return formatFileSizeJs(item.file.size);
+      if (item.state === 'fail') return `没传上：${item.err}`;
+      return item.sent >= item.file.size ? '正在确认…' : uploadPercentText(item.sent, item.file.size);
+    }
+
+    function paintReplyFile(item) {
+      const el = document.getElementById(`replyFile${item.key}`);
+      if (el) {
+        const pct = Math.floor(item.sent / item.file.size * 100);
+        const ring = el.querySelector('.ring');
+        el.querySelector('.state').textContent = replyFileStateText(item);
+        ring.setAttribute('aria-valuenow', pct);
+        ring.classList.toggle('busy', pct >= 100);
+        ring.querySelector('.fg').style.strokeDashoffset = pct >= 100 ? '' : 100 - pct;
+      }
+      paintReplySend();
+    }
+
+    function renderReplyFiles() {
       const box = document.getElementById('repAttachmentList');
       if (!box) return;
-      const list = window._replySelectedFiles || [];
-      box.innerHTML = list.map((f, i) => `
-        <span class="file-chip">${escapeHtml(f.name)} <span class="hint">${formatFileSizeJs(f.size)}</span><button type="button" class="btn btn-text" style="min-height:24px; padding:0 6px;" title="删除此附件" aria-label="删除此附件" onclick="removeReplyFile(${i})"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></span>
-      `).join('');
+      const sending = (_replySending.get(_replyFilesLeadId) || {}).stage === 'send';
+      box.innerHTML = _replyFiles.map(f => {
+        const icon = f.state === 'up'
+          ? `<svg class="ring" viewBox="0 0 18 18" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">${RING_SVG}</svg>`
+          : `<svg class="ic" aria-hidden="true"><use href="#${f.state === 'done' ? 'i-check-circle' : 'i-alert'}"/></svg>`;
+        return `<span id="replyFile${f.key}" class="file-chip${f.state === 'fail' ? ' failed' : ''}">${icon}<span class="name" title="${escapeHtml(f.file.name)}">${escapeHtml(f.file.name)}</span><span class="state">${escapeHtml(replyFileStateText(f))}</span>${f.state === 'fail' ? `<button type="button" class="btn btn-text" onclick="retryReplyFile(${f.key})">重试</button>` : ''}<button type="button" class="btn btn-text" title="删除此附件" aria-label="删除附件 ${escapeHtml(f.file.name)}" ${sending ? 'disabled' : ''} onclick="removeReplyFile(${f.key})"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></span>`;
+      }).join('');
+      _replyFiles.filter(f => f.state === 'up').forEach(paintReplyFile);
+      const total = _replyFiles.reduce((n, f) => n + f.file.size, 0);
+      if (total >= 8 * 1024 * 1024) box.insertAdjacentHTML('beforeend', `<span class="hint">附件共 ${formatFileSizeJs(total)}。有些海外邮箱单封上限是 10MB，最好压到 5MB 以内</span>`);
+      paintReplySend();
+    }
+
+    // 发送按钮跟着状态变，发送期间锁住，避免重复点击让客户收到两封
+    function paintReplySend() {
+      const btn = document.getElementById('btnSendReply');
+      if (!btn) return;
+      const job = _replySending.get(Number(btn.dataset.leadId));
+      btn.disabled = Boolean(job);
+      document.getElementById('btnAddAttachment').disabled = Boolean(job);
+      let text = '发送回复';
+      if (job) {
+        const total = job.files.reduce((n, f) => n + f.file.size, 0);
+        const sent = job.files.reduce((n, f) => n + (f.state === 'done' ? f.file.size : f.sent), 0);
+        text = job.stage === 'wait' ? `附件上传中 ${Math.floor(sent / (total || 1) * 100)}%` : '正在发送…';
+      }
+      const label = btn.querySelector('span');
+      if (label.textContent !== text) label.textContent = text;
+      btn.querySelector('.ring').style.display = job ? '' : 'none';
+    }
+
+    // 发送进展和失败原因按客户记住：发送期间切到别的客户，回来也能看到
+    const _replyNotes = new Map();
+
+    function setReplyNote(leadId, text, bad = false) {
+      _replyNotes.set(leadId, { text, bad });
+      paintReplyNote();
+    }
+
+    function paintReplyNote() {
+      const btn = document.getElementById('btnSendReply');
+      const el = document.getElementById('repSendNote');
+      if (!el || !btn) return;
+      const note = _replyNotes.get(Number(btn.dataset.leadId)) || { text: '', bad: false };
+      el.textContent = note.text;
+      el.classList.toggle('bad', note.bad);
+      el.hidden = !note.text;
     }
 
     async function sendManualReply(leadId) {
+      if (_replySending.has(leadId)) return;
+      // 先查有没有漏填，别等附件传完才报错
+      const missing = [['repToEmail', '收件人'], ['repSubject', '标题'], ['repBodyBox', '发给客户的外语正文']].find(([id]) => !document.getElementById(id).value.trim());
+      if (missing) {
+        setReplyNote(leadId, `还没填${missing[1]}`, true);
+        showToast(`还没填${missing[1]}`, true);
+        document.getElementById(missing[0]).focus();
+        return;
+      }
       const fd = new FormData();
       fd.append('to_email', document.getElementById('repToEmail').value.trim());
       const ccEl = document.getElementById('repCcEmails');
@@ -3054,27 +3245,55 @@
       const cnBox = document.getElementById('repChineseBox');
       if (cnBox) fd.append('body_cn', cnBox.value.trim());
       const defCat = document.getElementById('repUseDefaultCat');
-      fd.append('use_default_catalog', (defCat && defCat.checked) ? '1' : '0');
-      for (const f of (window._replySelectedFiles || [])) {
-        fd.append('attachments', f);
-      }
-      showToast('正在发送…');
+      const withCatalog = Boolean(defCat && defCat.checked);
+      fd.append('use_default_catalog', withCatalog ? '1' : '0');
+      const job = { files: _replyFiles, stage: 'wait' };
+      _replySending.set(leadId, job);
+      setReplyNote(leadId, '');
+      renderReplyFiles();
       try {
-        const resp = await fetch(`/api/inbox/${leadId}/reply`, { method: 'POST', body: fd });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || '发送失败');
+        if (job.files.some(f => f.state === 'up')) {
+          setReplyNote(leadId, '附件传完会自动发送，不用再点');
+          while (job.files.some(f => f.state === 'up')) await Promise.all(job.files.map(f => f.ready));
+        }
+        if (job.files.some(f => f.state === 'fail')) throw new Error('有附件没传上，邮件没有发出。请点「重试」，或删掉那个附件再发送');
+        job.stage = 'send';
+        renderReplyFiles();
+        setReplyNote(leadId, (job.files.length || withCatalog) ? '正在把邮件和附件发给客户，附件大的话要几十秒' : '');
+        fd.append('uploaded_ids', job.files.map(f => f.id).join(','));
+        let resp;
+        try {
+          resp = await fetch(`/api/inbox/${leadId}/reply`, { method: 'POST', body: fd });
+        } catch (_) {
+          throw new Error('连接中断，不确定有没有发出。请过一会儿重新打开这个会话，看有没有这封回复，没有再发送');
+        }
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 401 && window._isCloudMode) showCloudLoginOverlay();
+        if (!resp.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `发送失败（${resp.status}）`);
         const attTip = (data.attachments && data.attachments.length) ? `，附件：${data.attachments.join('、')}` : '，没有带附件';
-        window._replySelectedFiles = [];
+        job.files.length = 0;
+        _replySending.delete(leadId);
+        setReplyNote(leadId, '');
         if (Array.isArray(data.refused) && data.refused.length) {
           showToast(`邮件已发出，但这些地址被拒收、对方收不到：${data.refused.join('、')}`, true);
         } else {
           showToast(`回复已发送${attTip}`);
         }
-        selectedInboxLeadId = (currentInboxTab === 'pending') ? null : leadId;
+        // 发送期间用户可能已经去看别的客户，这时不要把页面切走
+        if (selectedInboxLeadId === leadId) selectedInboxLeadId = (currentInboxTab === 'pending') ? null : leadId;
         await loadInboxThreads();
+        if (selectedInboxLeadId === leadId) openInboxThread(leadId);  // 重新加载，显示刚发出的这封
         refreshOverview();
       } catch (e) {
-        showToast(e.message, true);
+        _replySending.delete(leadId);
+        setReplyNote(leadId, e.message, true);
+        if (_replyFiles === job.files) {
+          renderReplyFiles();
+          showToast(e.message, true);
+        } else {
+          job.files.forEach(dropReplyUpload);
+          showToast(`刚才给 ${fd.get('to_email')} 的回复：${e.message}`, true);
+        }
       }
     }
 
@@ -4123,19 +4342,15 @@
 
       const btn = document.getElementById('btnImportBundle');
       const resBox = document.getElementById('importBundleResult');
-      if (btn) { btn.disabled = true; btn.textContent = '正在导入…'; }
+      if (btn) { btn.disabled = true; btn.textContent = '正在上传 0%'; }
       if (resBox) resBox.style.display = 'none';
       try {
         const fd = new FormData();
         fd.append('file', fileInput.files[0]);
         fd.append('mode', mode);
-        const resp = await fetch('/api/data/import_bundle', { method: 'POST', body: fd });
-        const data = await resp.json().catch(() => ({}));
-        if (resp.status === 401 && window._isCloudMode) {
-          showCloudLoginOverlay();
-          throw new Error('登录已失效，请重新登录');
-        }
-        if (!resp.ok) throw new Error(data.detail || '导入失败');
+        const data = await uploadWithProgress('/api/data/import_bundle', fd, {
+          onProgress: (sent, total) => { if (btn) btn.textContent = sent >= total ? '正在导入…' : `正在上传 ${uploadPercentText(sent, total)}`; }
+        }).promise;
         fileInput.value = '';
         if (resBox) {
           resBox.style.display = 'block';

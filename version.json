@@ -1,10 +1,12 @@
 {
-  "version": "1.8.2",
+  "version": "1.8.3",
   "platform": "windows-x64",
   "build_date": "2026-12-31",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
+    "产品图册可以按语言传多本，回复客户时按客户的语言自动选，也可以手动换",
+    "上传图册不会再自动改掉已填好的品类和卖点，需要时点「读取图册」",
     "上传附件时显示真实进度，可以取消，没传上可以重试；上传图册、海关表格和数据包也显示百分比",
     "发送回复时按钮会锁住，连点几下也只发一封",
     "修复新账号第一次保存的密钥或邮箱密码偶尔失效、需要重新填写的问题",
@@ -16,14 +18,15 @@
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "d1a9af2f3b2c84bae528dd0986d7cf06b60982d27af9f5e1a36c76280170e673",
+    "backend/ai_engine.py": "78158ba5a7e279bcaf33e7ed15e807b67f71d68eb13e6c0ab65815c19b2106fc",
     "backend/auth.py": "4f7b0b07b55627d9adb5825b4b2b9d7db77a13a7d2cea2e9abfd03847fef1613",
+    "backend/catalogs.py": "5e1ece0ec9e85167dc9f0eb027082e0ef8022b59b5d0b9858865f55646331c39",
     "backend/config.py": "0716897eab9750d166a8955d9a99be770cba67e542bd0cd6693606156b9f2c0f",
     "backend/crypto_store.py": "41174a67e6d62b92f1417434772f0a6e7d82ac6c4b564646f8dec73528a6a051",
     "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "c35f04fb7c6fb026793e401d5f6b7e72cc533b51be7e41290d993150bd4356ec",
+    "backend/database.py": "01e6874a6f071e65785afad464abd8de3c951f424246580a7af6ca08a1682266",
     "backend/mailer.py": "8a97cb9bf2be2af4fda84a89d214b9eb2f66d0708651ebd3c894f3f7ca523546",
-    "backend/main.py": "83ec2c7bc33f7b3681e74c14350ad4b255f3ac886a5ebb8849ff698fe10124fd",
+    "backend/main.py": "86c9977f89043976f0d08f4533b7b4b14e10cb7a63894109378f92bd886bf025",
     "backend/migration.py": "69323efef73c38f50e23301f0cc4bfc737e7d357f1510763e03e41cb6bd00c24",
     "backend/net_helper.py": "2ee0c9ca2e532b3d88c5c89803ba83a2a2c5c511a9fc8c1707158d30fce41607",
     "backend/scraper.py": "98d70ca14c9db08e6389e4d8dbeb88b649493ea842603c027b29333aed621de2",
@@ -31,6 +34,6 @@
     "backend/worker.py": "630f4eedd7c7f8391dd435d1cc3aaab5cfd4e718069bbdfa65469539cd3d089a",
     "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
     "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
-    "frontend/index.html": "34fa9c15c13be64fec0e7ad1e0189e947331a3c985c0b16859e935c144f3c05d"
+    "frontend/index.html": "199b05da30ca6e60a1876098705e9a43184b409aedeb9b5e66093301eceea930"
   }
 }

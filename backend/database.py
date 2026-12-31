@@ -264,6 +264,7 @@ def init_db() -> None:
             )
 
         # 自动将历史存量明文密钥与邮箱密码原地升级为本机加密密文落盘
+        _ensure_column(conn, "products", "catalogs_json", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_tier", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "manual_note", "TEXT DEFAULT ''")
         _ensure_column(conn, "leads", "reply_handled", "INTEGER DEFAULT 0")

@@ -352,6 +352,21 @@
     .file-chip > .ic { color: var(--success); }
     .file-chip.failed { background: var(--danger-soft); }
     .file-chip.failed .state, .file-chip.failed > .ic { color: var(--danger); }
+    .cat-list { display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: 12px; }
+    .cat-list:empty { display: none; }
+    .cat-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 7px 8px 7px 10px; }
+    .cat-row + .cat-row { border-top: 1px solid var(--border-soft); }
+    .cat-row .select { flex: 0 0 136px; width: 136px; min-height: 34px; padding-top: 5px; padding-bottom: 5px; font-size: 13.5px; }
+    .cat-row .select.unset { border-color: var(--warn); color: var(--warn); }
+    .cat-row .lead-ic { flex: 0 0 136px; display: flex; align-items: center; gap: 8px; padding-left: 2px; font-size: 13.5px; color: var(--muted); }
+    .cat-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+    .cat-row .state { flex-shrink: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cat-row .state.warn { color: var(--warn); }
+    .cat-row .state.bad { color: var(--danger); }
+    .cat-pick { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; flex-basis: 100%; min-width: 0; font-size: 13.5px; }
+    .cat-pick:empty { display: none; }
+    .cat-pick .select { width: auto; max-width: min(100%, 380px); min-height: 34px; padding-top: 5px; padding-bottom: 5px; font-size: 13.5px; }
+    .cat-pick .hint.warn { color: var(--warn); }
     .ring { width: 18px; height: 18px; flex-shrink: 0; transform: rotate(-90deg); fill: none; stroke-width: 3; }
     .ring circle { stroke: var(--border); }
     .ring .fg { stroke: var(--primary); stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.2s; }
@@ -574,6 +589,10 @@
       .letter-foot > .row { min-width: 0; max-width: 100%; }
       .file-chip { width: 100%; flex-wrap: wrap; padding: 6px 4px 6px 10px; row-gap: 0; }
       .file-chip .name { flex: 1 1 0; max-width: none; }
+      .cat-row { flex-wrap: wrap; row-gap: 2px; }
+      .cat-row .name { flex: 1 0 calc(100% - 60px); order: -1; padding-left: 2px; }
+      .cat-row .btn-del { order: -1; }
+      .cat-pick .select { width: 100%; max-width: none; }
       .file-chip .state { order: 5; flex: 1 0 100%; padding-left: 26px; white-space: normal; }
 
       .set-nav { margin: 0 -18px; padding: 0 18px; }
@@ -593,7 +612,7 @@
       .modal-body { padding: 4px 18px 24px; }
       .modal-foot { padding: 12px 18px; }
       .modal-foot .btn { flex: 1; }
-      .input, .select, .textarea, .bare, .letter textarea, .split-tools .input, .split-tools .select { font-size: 16px; }
+      .input, .select, .textarea, .bare, .letter textarea, .split-tools .input, .split-tools .select, .cat-row .select, .cat-pick .select { font-size: 16px; }
       .btn { min-height: 42px; }
       .btn-text { min-height: 38px; }
       .icon-btn { width: 40px; height: 40px; }
@@ -759,11 +778,18 @@
     <div class="modal-box" style="max-width:640px;">
       <div class="modal-head"><h2 id="prodModalTitle">产品资料</h2><button class="icon-btn" aria-label="关闭" onclick="closeProductModal()"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="modal-body">
+        <div style="margin-bottom:24px;">
+          <b>产品图册</b>
+          <p class="hint" style="margin:2px 0 12px;">每种语言传一本 PDF，回复客户时会按客户的语言自动选。</p>
+          <div id="catalogList" class="cat-list"></div>
+          <input id="catalogUploadInput" type="file" accept=".pdf" multiple style="display:none;" onchange="addCatalogs(this)" />
+          <div class="row" style="margin-top:12px;"><button id="btnUploadCatalog" class="btn btn-secondary" onclick="document.getElementById('catalogUploadInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>添加图册</button><span id="catalogHint" class="hint" role="status"></span></div>
+        </div>
         <div class="box">
           <b>让 AI 自动填写</b>
-          <p class="hint" style="margin:2px 0 14px;">上传图册，或读取官网，下面的内容会自动填好。</p>
-          <input id="catalogUploadInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style="display:none;" onchange="uploadProductCatalog(this)" />
-          <div class="row"><button id="btnUploadCatalog" class="btn btn-secondary" onclick="document.getElementById('catalogUploadInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>上传图册</button><span id="pmCatalogBadge" class="hint"></span></div>
+          <p class="hint" style="margin:2px 0 14px;">读完后会填好下面的品类、国家和产品优势，确认后再保存。</p>
+          <input id="productImageInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none;" onchange="fillFromImage(this)" />
+          <div class="row"><button id="btnFillFromCatalog" class="btn btn-secondary" onclick="fillFromCatalog()">读取图册</button><button id="btnFillFromImage" class="btn btn-secondary" onclick="document.getElementById('productImageInput').click()">读取产品图片</button><span id="pmFillState" class="hint" role="status"></span></div>
           <div class="joined" style="margin-top:10px;"><input id="pmOwnWeb" class="input" aria-label="官网网址" placeholder="官网网址，没有就留空" /><button class="btn btn-secondary" onclick="analyzeMyWebsite()">读取官网</button></div>
         </div>
         <div class="form" style="gap:18px;">
@@ -1834,8 +1860,9 @@
       document.getElementById('pmSig').value = p.sender_signature || '';
       document.getElementById('pmFollowDays').value = p.followup_days || 5;
       document.getElementById('pmExcludes').value = p.exclude_keywords || '';
-      document.getElementById('pmCatalogBadge').textContent = p.catalog_pdf_name ? `当前图册：${p.catalog_pdf_name}` : 'PDF 或产品图片';
+      document.getElementById('pmFillState').textContent = '';
       document.getElementById('productModal').style.display = 'flex';
+      loadCatalogs(p.id || 1);
     }
 
     function prepareNewProduct() {
@@ -1848,46 +1875,243 @@
       document.getElementById('pmCountries').value = '德国, 波兰, 巴西, 墨西哥, 美国';
       document.getElementById('pmPoints').value = '';
       document.getElementById('pmSig').value = '{SENDER_NAME} | {SENDER_TITLE}\nYour Independent Brand Name';
-      document.getElementById('pmCatalogBadge').textContent = '保存后再上传图册';
+      _catalogs = { pid: 0, items: [], langs: [] };
+      renderCatalogs();
     }
 
     function closeProductModal() {
       document.getElementById('productModal').style.display = 'none';
     }
 
-    async function uploadProductCatalog(inputEl) {
-      if (!inputEl.files || !inputEl.files[0]) return;
-      const pid = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 1;
-      const fd = new FormData();
-      fd.append('file', inputEl.files[0]);
-      inputEl.value = '';
-      const btn = document.getElementById('btnUploadCatalog');
-      const badge = document.getElementById('pmCatalogBadge');
-      const oldBadge = badge.textContent;
-      btn.disabled = true;
-      badge.textContent = '正在上传 0%';
+    // ---- 多语言图册。items 每项是已传好的图册，或上传中的 { key, file, up: 'up'|'fail', sent, err, abort } ----
+    const BIG_CATALOG = 8 * 1024 * 1024;
+    let _catalogs = { pid: 0, items: [], langs: [] };
+
+    async function loadCatalogs(pid) {
+      if (_catalogs.pid !== pid) {
+        _catalogs = { pid, items: [], langs: [] };
+        renderCatalogs();
+      }
+      const box = _catalogs;
       try {
-        const data = await uploadWithProgress(`/api/products/${pid}/analyze_catalog`, fd, {
-          onProgress: (sent, total) => { badge.textContent = sent >= total ? '上传完了，AI 正在看图册，大约 5–10 秒…' : `正在上传 ${uploadPercentText(sent, total)}`; }
-        }).promise;
-        badge.textContent = oldBadge;
-        const a = data.analysis || {};
-        if (a.category_en) document.getElementById('pmCatEn').value = a.category_en;
-        if (a.selling_points) document.getElementById('pmPoints').value = a.selling_points;
-        if (a.recommended_countries && a.recommended_countries.length) {
-          document.getElementById('pmCountries').value = a.recommended_countries.join(', ');
-        }
-        if (data.catalog_saved_name) {
-          document.getElementById('pmCatalogBadge').textContent = `当前图册：${data.catalog_saved_name}`;
-        }
-        showToast('图册读完了，品类和卖点已填好，确认后点保存');
-        refreshOverview();
+        const data = await apiJson(`/api/products/${pid}/catalogs`);
+        box.langs = data.langs;
+        box.items = data.catalogs.concat(box.items.filter(x => x.up));
       } catch (e) {
-        badge.textContent = oldBadge;
+        box.error = e.message;
+      }
+      if (box === _catalogs) renderCatalogs();
+    }
+
+    function catalogLabel(c) {
+      return c.lang_name || '没标语言';
+    }
+
+    function catalogStateText(c) {
+      if (c.up === 'fail') return `没传上：${c.err}`;
+      if (c.up) return c.sent >= c.file.size ? '正在保存…' : uploadPercentText(c.sent, c.file.size);
+      if (c.missing) return '文件不见了，请重新上传';
+      return formatFileSizeJs(c.size) + (c.size >= BIG_CATALOG ? '，太大' : '');
+    }
+
+    // 已存好的图册有变化时调用
+    function catalogsChanged() {
+      renderCatalogs();
+      refreshReplyCatalog().catch(() => {});
+    }
+
+    function renderCatalogs() {
+      const box = document.getElementById('catalogList');
+      const { pid, items, langs, error } = _catalogs;
+      box.innerHTML = items.map(c => {
+        const del = `<button type="button" class="btn btn-text btn-del" title="${c.up ? '取消' : '删除'}" aria-label="${c.up ? '取消上传' : '删除图册'} ${escapeHtml(c.name || c.file.name)}" onclick="${c.up ? `cancelCatalogUpload(${c.key})` : `removeCatalog('${c.id}')`}"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>`;
+        if (c.up) {
+          const icon = c.up === 'fail' ? '<svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>没传上' : `<svg class="ring" viewBox="0 0 18 18" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">${RING_SVG}</svg>上传中`;
+          return `<div id="catUp${c.key}" class="cat-row"><span class="lead-ic">${icon}</span><span class="name" title="${escapeHtml(c.file.name)}">${escapeHtml(c.file.name)}</span><span class="state${c.up === 'fail' ? ' bad' : ''}">${escapeHtml(catalogStateText(c))}</span>${c.up === 'fail' ? `<button type="button" class="btn btn-text" onclick="retryCatalogUpload(${c.key})">重试</button>` : ''}${del}</div>`;
+        }
+        const pick = c.detecting
+          ? `<span class="lead-ic"><svg class="ring busy" viewBox="0 0 18 18" aria-hidden="true">${RING_SVG}</svg>正在认语言…</span>`
+          : `<select class="select${c.lang ? '' : ' unset'}" aria-label="${escapeHtml(c.name)} 的语言" onchange="setCatalogLang('${c.id}', this.value)"><option value="" ${c.lang ? '' : 'selected'}>没标语言</option>${langs.map(l => `<option value="${l.code}" ${l.code === c.lang ? 'selected' : ''}>${l.name}</option>`).join('')}</select>`;
+        return `<div class="cat-row">${pick}<span class="name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span><span class="state${c.missing ? ' bad' : c.size >= BIG_CATALOG ? ' warn' : ''}">${escapeHtml(catalogStateText(c))}</span>${del}</div>`;
+      }).join('');
+      items.filter(c => c.up === 'up').forEach(paintCatalogUpload);
+      const ready = items.filter(c => !c.up);
+      let hint = '';
+      if (!pid) hint = '保存产品线后再添加';
+      else if (error) hint = error;
+      else hint = [
+        ready.length > 1 && ready.some(c => !c.lang && !c.detecting) && '没标语言的不会按客户语言自动选，请选一下。',
+        ready.some(c => c.size >= BIG_CATALOG) && '超过 8MB 的，有些海外邮箱收不到，最好压到 5MB 以内。'
+      ].filter(Boolean).join('');
+      document.getElementById('catalogHint').textContent = hint;
+      document.getElementById('btnUploadCatalog').disabled = !pid;
+      document.getElementById('btnFillFromCatalog').disabled = !ready.some(c => !c.missing);
+    }
+
+    function paintCatalogUpload(c) {
+      const el = document.getElementById(`catUp${c.key}`);
+      if (!el || c.up !== 'up') return;
+      const pct = Math.floor(c.sent / c.file.size * 100);
+      const ring = el.querySelector('.ring');
+      el.querySelector('.state').textContent = catalogStateText(c);
+      ring.setAttribute('aria-valuenow', pct);
+      ring.classList.toggle('busy', pct >= 100);
+      ring.querySelector('.fg').style.strokeDashoffset = pct >= 100 ? '' : 100 - pct;
+    }
+
+    function addCatalogs(inputEl) {
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      for (const file of files) {
+        if (!/\.pdf$/i.test(file.name)) { showToast(`${file.name} 不是 PDF，没有添加`, true); continue; }
+        if (!file.size) { showToast(`${file.name} 是空文件，没有添加`, true); continue; }
+        if (file.size > REPLY_FILE_MAX_MB * 1024 * 1024) { showToast(`${file.name} 超过 ${REPLY_FILE_MAX_MB}MB，没有添加`, true); continue; }
+        const item = { key: ++_replyFileSeq, file };
+        _catalogs.items.push(item);
+        uploadCatalog(_catalogs, item);
+      }
+      renderCatalogs();
+    }
+
+    async function uploadCatalog(box, item) {
+      Object.assign(item, { up: 'up', sent: 0, err: '' });
+      const job = uploadWithProgress(`/api/products/${box.pid}/catalogs`, item.file, {
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(item.file.name) },
+        quickReply: true,
+        onProgress: sent => { item.sent = Math.min(sent, item.file.size); paintCatalogUpload(item); }
+      });
+      item.abort = job.abort;
+      const paint = () => { if (box === _catalogs) renderCatalogs(); };
+      let saved;
+      try {
+        saved = (await job.promise).catalog;
+      } catch (e) {
+        item.up = 'fail';
+        item.err = e.message.replace('，请重试', '');
+        return paint();
+      }
+      if (!box.items.includes(item)) {  // 刚好在传完那一刻点了取消
+        fetch(`/api/products/${box.pid}/catalogs/${saved.id}`, { method: 'DELETE' }).catch(() => {});
+        return;
+      }
+      box.items[box.items.indexOf(item)] = saved;
+      const blank = !document.getElementById('pmCatEn').value.trim() && !document.getElementById('pmPoints').value.trim();
+      if (!saved.lang) saved = await detectCatalogLang(box, saved);
+      paint();
+      refreshReplyCatalog().catch(() => {});
+      if (box !== _catalogs) return;
+      askReplaceCatalog(saved);
+      if (blank) fillFromCatalog(saved.id);
+    }
+
+    async function detectCatalogLang(box, c) {
+      c.detecting = true;
+      if (box === _catalogs) renderCatalogs();
+      let got = c;
+      try {
+        got = (await apiJson(`/api/products/${box.pid}/catalogs/${c.id}/detect_lang`, { method: 'POST' })).catalog;
+      } catch (_) {}
+      c.detecting = false;
+      if (!got.lang && box === _catalogs) showToast(`没认出《${c.name}》是哪种语言，请自己选一下`, true);
+      const i = box.items.indexOf(c);
+      if (i >= 0) box.items[i] = got;
+      return got;
+    }
+
+    // 同一种语言已经有一本：多半是换新版，问一下要不要删掉旧的
+    async function askReplaceCatalog(c) {
+      if (!c.lang) return;
+      for (const old of _catalogs.items.filter(x => !x.up && x.id !== c.id && x.lang === c.lang)) {
+        if (confirm(`${c.lang_name}图册已经有一本《${old.name}》（${formatFileSizeJs(old.size)}）。\n\n要用刚才这本《${c.name}》（${formatFileSizeJs(c.size)}）换掉它吗？\n点「取消」两本都留着，自动选的时候用新的。`)) {
+          await removeCatalog(old.id, true);
+        }
+      }
+    }
+
+    function cancelCatalogUpload(key) {
+      const i = _catalogs.items.findIndex(x => x.key === key);
+      if (i < 0) return;
+      const [item] = _catalogs.items.splice(i, 1);
+      if (item.up === 'up') item.abort();
+      renderCatalogs();
+    }
+
+    function retryCatalogUpload(key) {
+      const item = _catalogs.items.find(x => x.key === key);
+      if (item && item.up === 'fail') { uploadCatalog(_catalogs, item); renderCatalogs(); }
+    }
+
+    async function setCatalogLang(id, lang) {
+      try {
+        const { catalog } = await apiJson(`/api/products/${_catalogs.pid}/catalogs/${id}`, { method: 'PUT', body: JSON.stringify({ lang }) });
+        const i = _catalogs.items.findIndex(x => x.id === id);
+        if (i >= 0) _catalogs.items[i] = catalog;
+        showToast(lang ? `已设为${catalog.lang_name}图册` : '已改成没标语言');
+        catalogsChanged();
+        askReplaceCatalog(catalog);
+      } catch (e) {
+        showToast(e.message, true);
+        loadCatalogs(_catalogs.pid);
+      }
+    }
+
+    async function removeCatalog(id, sure = false) {
+      const c = _catalogs.items.find(x => x.id === id);
+      if (!c || (!sure && !confirm(`删除图册《${c.name}》？\n已经发给客户的不受影响。`))) return;
+      try {
+        await apiJson(`/api/products/${_catalogs.pid}/catalogs/${id}`, { method: 'DELETE' });
+        showToast(`已删除《${c.name}》`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+      await loadCatalogs(_catalogs.pid);
+      refreshReplyCatalog().catch(() => {});
+    }
+
+    function applyProductAnalysis(a) {
+      if (a.category_en) document.getElementById('pmCatEn').value = a.category_en;
+      if (a.selling_points) document.getElementById('pmPoints').value = a.selling_points;
+      if (a.recommended_countries && a.recommended_countries.length) {
+        document.getElementById('pmCountries').value = a.recommended_countries.join(', ');
+      }
+    }
+
+    async function fillProduct(btnId, work) {
+      const btn = document.getElementById(btnId);
+      const state = document.getElementById('pmFillState');
+      btn.disabled = true;
+      try {
+        applyProductAnalysis((await work(state)).analysis || {});
+        state.textContent = '';
+        showToast('读完了，品类和产品优势已填好，确认后点保存');
+      } catch (e) {
+        state.textContent = '';
         showToast(e.message, true);
       } finally {
         btn.disabled = false;
       }
+    }
+
+    function fillFromCatalog(id) {
+      const ready = _catalogs.items.filter(c => !c.up && !c.missing);
+      const c = ready.find(x => x.id === id) || ready.find(x => x.lang === 'en') || ready[0];
+      if (!c) return;
+      return fillProduct('btnFillFromCatalog', state => {
+        state.textContent = `AI 正在看《${c.name}》，大约 5–10 秒…`;
+        return apiJson(`/api/products/${_catalogs.pid}/catalogs/${c.id}/analyze`, { method: 'POST' });
+      });
+    }
+
+    function fillFromImage(inputEl) {
+      const file = (inputEl.files || [])[0];
+      inputEl.value = '';
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      const pid = (cachedOverview && cachedOverview.active_product && cachedOverview.active_product.id) || 1;
+      return fillProduct('btnFillFromImage', state => uploadWithProgress(`/api/products/${pid}/analyze_catalog`, fd, {
+        onProgress: (sent, total) => { state.textContent = sent >= total ? 'AI 正在看图片，大约 5–10 秒…' : `正在上传 ${uploadPercentText(sent, total)}`; }
+      }).promise);
     }
 
     async function analyzeMyWebsite() {
@@ -2791,11 +3015,11 @@
               </div>
             </div>
             <div class="letter-foot">
+              <div id="repCatalogBox" class="cat-pick">${replyCatalogHtml(lead)}</div>
               <div class="row">
                 <input id="repAttachment" type="file" multiple style="display:none;" onchange="handleReplyFileSelect(this)" />
                 <button id="btnAddAttachment" type="button" class="btn btn-secondary" onclick="document.getElementById('repAttachment').click()"><svg class="ic" aria-hidden="true"><use href="#i-clip"/></svg>添加附件</button>
                 <div id="repAttachmentList" class="row"></div>
-                ${lead.catalog_pdf_name ? `<label class="check" style="font-size:13.5px;"><input id="repUseDefaultCat" type="checkbox" checked /><span>附上产品图册 ${escapeHtml(lead.catalog_pdf_name)}</span></label>` : ''}
                 <label class="check" style="font-size:13.5px;"><input id="repLiveAutoSync" type="checkbox" checked /><span>边写边译</span></label>
               </div>
               <button id="btnSendReply" data-lead-id="${lead.id}" class="btn btn-primary btn-lg" onclick="sendManualReply(${lead.id})"><svg class="ring busy" viewBox="0 0 18 18" aria-hidden="true" style="display:none;">${RING_SVG}</svg><span>发送回复</span></button>
@@ -2803,6 +3027,7 @@
             </div>
           </section>
         `;
+        paintReplyCatalog();
         resetReplyFiles(lead.id);
         initLiveReplyTranslation(lead.id);
         // 自动补译当前会话中任何因历史网络波动未成功译成中文的客户来信！
@@ -3087,6 +3312,59 @@
       return `${Math.floor(sent / total * 100)}%（${formatFileSizeJs(sent)} / ${formatFileSizeJs(total)}）`;
     }
 
+    // ---- 回信带哪本图册：默认按客户语言自动选，用户改过的按客户记住，发出后清掉 ----
+    const _replyCatalogChoice = new Map();
+    let _replyCatalogs = { leadId: null, list: [], pick: {} };
+
+    function replyCatalogHtml(lead) {
+      const list = (lead.catalogs || []).filter(c => !c.missing);
+      _replyCatalogs = { leadId: lead.id, list, pick: lead.catalog_pick || {} };
+      if (!list.length) return '';
+      return `<label for="repCatalog">产品图册</label><select id="repCatalog" class="select" onchange="chooseReplyCatalog(this.value)">${list.map(c => `<option value="${c.id}">${escapeHtml(catalogLabel(c))} · ${escapeHtml(c.name)}（${formatFileSizeJs(c.size)}）</option>`).join('')}<option value="none">不带图册</option></select><span id="repCatalogHint" class="hint"></span>`;
+    }
+
+    // 产品资料里增删过图册后，只换回信框里的图册这一栏，已写的内容不动
+    async function refreshReplyCatalog() {
+      const box = document.getElementById('repCatalogBox');
+      if (!box) return;
+      const { lead } = await apiJson(`/api/inbox/${selectedInboxLeadId}/thread`);
+      if (!box.isConnected || lead.id !== _replyCatalogs.leadId) return;
+      box.innerHTML = replyCatalogHtml(lead);
+      paintReplyCatalog();
+      renderReplyFiles();
+    }
+
+    function chooseReplyCatalog(id) {
+      _replyCatalogChoice.set(_replyCatalogs.leadId, id);
+      paintReplyCatalog();
+      renderReplyFiles();
+    }
+
+    function selectedReplyCatalog() {
+      const sel = document.getElementById('repCatalog');
+      return sel ? _replyCatalogs.list.find(c => c.id === sel.value) : undefined;
+    }
+
+    function paintReplyCatalog() {
+      const sel = document.getElementById('repCatalog');
+      if (!sel) return;
+      const { leadId, list, pick } = _replyCatalogs;
+      let mine = _replyCatalogChoice.get(leadId);
+      if (mine && mine !== 'none' && !list.some(c => c.id === mine)) mine = '';
+      sel.value = mine || pick.id;
+      const auto = list.find(c => c.id === pick.id) || list[0];
+      let text = '';
+      let warn = false;
+      if (mine === 'none') text = '这封不带图册';
+      else if (mine && mine !== pick.id) text = `你手动选的，自动选的是${catalogLabel(auto)}`;
+      else if (pick.exact) text = '按客户语言自动选的';
+      else if (auto && !auto.lang) text = '这本没标语言，可以到产品资料里补上';
+      else if (pick.wanted) { text = `没有${pick.wanted}图册，先选了这本`; warn = true; }
+      const hint = document.getElementById('repCatalogHint');
+      hint.textContent = text;
+      hint.classList.toggle('warn', warn);
+    }
+
     const RING_SVG = '<circle cx="9" cy="9" r="7" /><circle class="fg" cx="9" cy="9" r="7" pathLength="100" />';
     const REPLY_FILE_MAX_MB = 50;
 
@@ -3185,7 +3463,7 @@
         return `<span id="replyFile${f.key}" class="file-chip${f.state === 'fail' ? ' failed' : ''}">${icon}<span class="name" title="${escapeHtml(f.file.name)}">${escapeHtml(f.file.name)}</span><span class="state">${escapeHtml(replyFileStateText(f))}</span>${f.state === 'fail' ? `<button type="button" class="btn btn-text" onclick="retryReplyFile(${f.key})">重试</button>` : ''}<button type="button" class="btn btn-text" title="删除此附件" aria-label="删除附件 ${escapeHtml(f.file.name)}" ${sending ? 'disabled' : ''} onclick="removeReplyFile(${f.key})"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></span>`;
       }).join('');
       _replyFiles.filter(f => f.state === 'up').forEach(paintReplyFile);
-      const total = _replyFiles.reduce((n, f) => n + f.file.size, 0);
+      const total = _replyFiles.reduce((n, f) => n + f.file.size, (selectedReplyCatalog() || { size: 0 }).size);
       if (total >= 8 * 1024 * 1024) box.insertAdjacentHTML('beforeend', `<span class="hint">附件共 ${formatFileSizeJs(total)}。有些海外邮箱单封上限是 10MB，最好压到 5MB 以内</span>`);
       paintReplySend();
     }
@@ -3197,6 +3475,8 @@
       const job = _replySending.get(Number(btn.dataset.leadId));
       btn.disabled = Boolean(job);
       document.getElementById('btnAddAttachment').disabled = Boolean(job);
+      const cat = document.getElementById('repCatalog');
+      if (cat) cat.disabled = Boolean(job);
       let text = '发送回复';
       if (job) {
         const total = job.files.reduce((n, f) => n + f.file.size, 0);
@@ -3244,9 +3524,9 @@
       fd.append('body_text', document.getElementById('repBodyBox').value);
       const cnBox = document.getElementById('repChineseBox');
       if (cnBox) fd.append('body_cn', cnBox.value.trim());
-      const defCat = document.getElementById('repUseDefaultCat');
-      const withCatalog = Boolean(defCat && defCat.checked);
-      fd.append('use_default_catalog', withCatalog ? '1' : '0');
+      const catalog = selectedReplyCatalog();
+      const withCatalog = Boolean(catalog);
+      fd.append('catalog_id', catalog ? catalog.id : '');
       const job = { files: _replyFiles, stage: 'wait' };
       _replySending.set(leadId, job);
       setReplyNote(leadId, '');
@@ -3273,6 +3553,7 @@
         const attTip = (data.attachments && data.attachments.length) ? `，附件：${data.attachments.join('、')}` : '，没有带附件';
         job.files.length = 0;
         _replySending.delete(leadId);
+        _replyCatalogChoice.delete(leadId);
         setReplyNote(leadId, '');
         if (Array.isArray(data.refused) && data.refused.length) {
           showToast(`邮件已发出，但这些地址被拒收、对方收不到：${data.refused.join('、')}`, true);

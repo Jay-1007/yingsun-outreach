@@ -29,6 +29,7 @@ from starlette.requests import ClientDisconnect
 from .ai_engine import (
     analyze_own_website,
     analyze_product_catalog_media,
+    detect_catalog_language,
     evaluate_and_write_outreach,
     extract_pinned_country_from_prompt,
     generate_referral_buyer_pitch,
@@ -105,7 +106,8 @@ from .mailer import (
     send_webhook_notification,
     verify_mail_account,
 )
-from .migration import create_export_bundle_zip, import_bundle_merge, import_bundle_replace, resolve_catalog_file
+from . import catalogs
+from .migration import create_export_bundle_zip, import_bundle_merge, import_bundle_replace
 from .net_helper import diagnose_gemini_connection, reset_cached_route
 from .scraper import get_invalid_email_reason
 from .updater import apply_online_update, check_for_updates
@@ -298,6 +300,10 @@ class ProductUpdateReq(BaseModel):
     sender_signature: str = ""
     exclude_keywords: str = ""
     followup_days: int = 5
+
+
+class CatalogLangReq(BaseModel):
+    lang: str = ""
 
 
 class WebsiteAnalyzeReq(BaseModel):
@@ -1544,15 +1550,15 @@ async def api_analyze_product_catalog(prod_id: int, file: UploadFile = File(...)
     if mime_type not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
         raise HTTPException(400, "请上传 PDF 图册 (.pdf) 或高清产品图 (.jpg / .png / .webp)")
 
-    saved_path = get_uploads_dir() / f"catalog_p{prod_id}_{fname}"
-    saved_path.write_bytes(raw_bytes)
-
     if ext == ".pdf" and prod_id > 0:
-        with get_conn() as conn:
-            conn.execute(
-                "UPDATE products SET catalog_pdf_path = ?, catalog_pdf_name = ? WHERE id = ?",
-                (str(saved_path), fname, prod_id),
-            )
+        tmp = get_uploads_dir() / f"{secrets.token_hex(8)}.part"
+        tmp.write_bytes(raw_bytes)
+        try:
+            catalogs.add_catalog(prod_id, tmp, _safe_attachment_name(fname))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        finally:
+            tmp.unlink(missing_ok=True)
 
     try:
         parsed = await analyze_product_catalog_media(raw_bytes, mime_type=mime_type, filename=fname)
@@ -1565,6 +1571,96 @@ async def api_analyze_product_catalog(prod_id: int, file: UploadFile = File(...)
         "catalog_saved_name": fname if ext == ".pdf" else "",
         "analysis": parsed,
     }
+
+
+def _product_or_404(prod_id: int) -> Dict[str, Any]:
+    with get_conn() as conn:
+        prod = row_to_dict(conn.execute("SELECT * FROM products WHERE id = ?", (prod_id,)).fetchone())
+    if not prod:
+        raise HTTPException(404, "产品不存在")
+    return prod
+
+
+@app.get("/api/products/{prod_id}/catalogs")
+async def api_list_catalogs(prod_id: int):
+    prod = _product_or_404(prod_id)
+    return {"catalogs": [catalogs.public_view(c) for c in catalogs.list_catalogs(prod)], "langs": catalogs.lang_options()}
+
+
+@app.post("/api/products/{prod_id}/catalogs")
+async def api_add_catalog(prod_id: int, request: Request):
+    """请求体就是 PDF 文件本身，边收边写盘"""
+    _product_or_404(prod_id)
+    got = await _receive_upload(request)
+    if got is None:
+        return Response(status_code=204)
+    part, name, _size = got
+    try:
+        with part.open("rb") as fh:
+            if b"%PDF" not in fh.read(1024):
+                raise HTTPException(400, "图册只支持 PDF，请先导出成 PDF 再上传")
+        entry = catalogs.add_catalog(prod_id, part, name)
+    finally:
+        part.unlink(missing_ok=True)
+    lang = catalogs.lang_name(entry["lang"])
+    add_log("产品图册", f"已添加图册《{name}》" + (f"，语言是{lang}" if lang else ""), "success")
+    return {"catalog": catalogs.public_view(entry)}
+
+
+@app.post("/api/products/{prod_id}/catalogs/{cid}/detect_lang")
+async def api_detect_catalog_lang(prod_id: int, cid: str):
+    """文件名看不出语言时，让 AI 看一眼图册"""
+    try:
+        path = catalogs.catalog_path(catalogs.get_catalog(_product_or_404(prod_id), cid))
+        if path is None:
+            raise LookupError("图册文件不见了，请重新上传")
+        code = catalogs.lang_code(await detect_catalog_language(await asyncio.to_thread(path.read_bytes)))
+        entry = catalogs.get_catalog(_product_or_404(prod_id), cid)
+        if code and not entry["lang"]:  # 等 AI 的时候用户可能已经自己选好了，以用户的为准
+            entry = catalogs.set_catalog_lang(prod_id, cid, code)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except Exception as exc:
+        raise HTTPException(500, f"AI 没认出图册的语言：{exc}")
+    return {"catalog": catalogs.public_view(entry)}
+
+
+@app.post("/api/products/{prod_id}/catalogs/{cid}/analyze")
+async def api_analyze_saved_catalog(prod_id: int, cid: str):
+    """用已上传的图册填写品类和卖点"""
+    try:
+        entry = catalogs.get_catalog(_product_or_404(prod_id), cid)
+        path = catalogs.catalog_path(entry)
+        if path is None:
+            raise LookupError("图册文件不见了，请重新上传")
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    try:
+        parsed = await analyze_product_catalog_media(await asyncio.to_thread(path.read_bytes), mime_type="application/pdf", filename=entry["name"])
+    except Exception as exc:
+        raise HTTPException(500, f"AI 没读成这本图册：{exc}")
+    add_log("图册解析", f"已读完《{entry['name']}》，提取了产品卖点", "success")
+    return {"analysis": parsed}
+
+
+@app.put("/api/products/{prod_id}/catalogs/{cid}")
+async def api_set_catalog_lang(prod_id: int, cid: str, req: CatalogLangReq):
+    try:
+        return {"catalog": catalogs.public_view(catalogs.set_catalog_lang(prod_id, cid, req.lang.strip()))}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/products/{prod_id}/catalogs/{cid}")
+async def api_remove_catalog(prod_id: int, cid: str):
+    try:
+        gone = catalogs.remove_catalog(prod_id, cid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    add_log("产品图册", f"已删除图册《{gone['name']}》", "info")
+    return {"ok": True}
 
 
 @app.post("/api/products/analyze_website")
@@ -2358,7 +2454,7 @@ async def api_get_thread(lead_id: int):
             conn.execute(
                 f"""
                 SELECT l.*, m.email AS via_account_email, m.sender_person_name AS via_person_name,
-                       p.name AS product_line_name, p.catalog_pdf_name, p.catalog_pdf_path,
+                       p.name AS product_line_name, p.catalog_pdf_name, p.catalog_pdf_path, p.catalogs_json,
                        (CASE WHEN {_need_reply_sql('l')} THEN 1 ELSE 0 END) AS need_reply
                 FROM leads l
                 LEFT JOIN mail_accounts m ON l.assigned_account_id = m.id
@@ -2377,6 +2473,15 @@ async def api_get_thread(lead_id: int):
         if not via_person:
             via_person = "Jay"
         lead["via_person_name"] = via_person
+        entries = catalogs.list_catalogs(lead)
+        picked, exact = catalogs.pick_catalog(entries, lead)
+        for k in ("catalogs_json", "catalog_pdf_path"):
+            lead.pop(k, None)
+        lead["catalogs"] = [catalogs.public_view(c) for c in entries]
+        lead["catalog_pick"] = {
+            "id": picked["id"] if picked else "", "exact": exact,
+            "wanted": catalogs.lang_name(catalogs.wanted_lang(lead)),
+        }
 
         msgs = rows_to_list(
             conn.execute("SELECT * FROM messages WHERE lead_id = ? ORDER BY id ASC", (lead_id,)).fetchall()
@@ -2611,36 +2716,47 @@ def _find_reply_upload(upload_id: str) -> Optional[Path]:
     return next((fp for fp in folder.iterdir() if fp.is_file()), None) if folder.is_dir() else None
 
 
-@app.post("/api/reply_uploads")
-async def api_upload_reply_attachment(request: Request):
-    """请求体就是文件本身，边收边写盘；全部收完才返回编号，中途断开不留半个文件"""
+async def _receive_upload(request: Request) -> Optional[Tuple[Path, str, int]]:
+    """把请求体边收边写到临时文件，返回（临时文件, 文件名, 字节数）；用户中途取消返回 None，不留半个文件"""
     name = _safe_attachment_name(unquote(request.headers.get("x-file-name", "")))
     if not name:
         raise HTTPException(400, "没有收到文件名，请重新选择文件")
     root = _reply_upload_root()
     root.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(_prune_reply_uploads, root)
-    upload_id = secrets.token_hex(16)
-    part = root / f"{upload_id}.part"
+    part = root / f"{secrets.token_hex(16)}.part"
     size = 0
+    done = False
     try:
         with part.open("wb") as fh:
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > REPLY_UPLOAD_MAX_MB * 1024 * 1024:
-                    raise HTTPException(413, f"单个附件不能超过 {REPLY_UPLOAD_MAX_MB}MB")
+                    raise HTTPException(413, f"单个文件不能超过 {REPLY_UPLOAD_MAX_MB}MB")
                 if chunk:
                     await asyncio.to_thread(fh.write, chunk)
         if size == 0:
             raise HTTPException(400, "这个文件是空的，请换一个")
-        folder = root / upload_id
-        folder.mkdir()
-        part.replace(folder / name)
+        done = True
     except ClientDisconnect:
-        return Response(status_code=204)  # 用户取消或断网，对方已收不到应答
+        return None
     finally:
-        part.unlink(missing_ok=True)
-    return {"id": upload_id, "name": name, "size": size}
+        if not done:
+            part.unlink(missing_ok=True)
+    return part, name, size
+
+
+@app.post("/api/reply_uploads")
+async def api_upload_reply_attachment(request: Request):
+    """回复附件先单独上传，全部收完才返回编号"""
+    got = await _receive_upload(request)
+    if got is None:
+        return Response(status_code=204)  # 用户取消或断网，对方已收不到应答
+    part, name, size = got
+    folder = part.with_suffix("")
+    folder.mkdir()
+    part.replace(folder / name)
+    return {"id": folder.name, "name": name, "size": size}
 
 
 @app.delete("/api/reply_uploads/{upload_id}")
@@ -2660,6 +2776,7 @@ async def api_send_manual_reply(
     body_text: str = Form(...),
     body_cn: str = Form(""),
     use_default_catalog: str = Form("0"),
+    catalog_id: str = Form(""),
     attachment: Optional[UploadFile] = File(None),
     attachments: List[UploadFile] = File(default=[]),
     uploaded_ids: str = Form(""),
@@ -2699,11 +2816,18 @@ async def api_send_manual_reply(
         seen_att_names = set()
         total_att_bytes = 0
 
-        # 1. 若勾选了默认产品图册，自动带上并使用洁净原文件名（不再带内部 catalog_p1_ 前缀）
-        if use_default_catalog == "1" and prod.get("catalog_pdf_path"):
-            cat_p = resolve_catalog_file(prod["catalog_pdf_path"])
+        # 1. 产品图册：页面指定了哪本就发哪本；旧版页面只会说「带图册」，这时按客户语言挑
+        chosen = None
+        if catalog_id.strip():
+            chosen = next((c for c in catalogs.list_catalogs(prod) if c["id"] == catalog_id.strip()), None)
+            if chosen is None or catalogs.catalog_path(chosen) is None:
+                raise HTTPException(400, "选的那本图册已经不在了，邮件没有发出。请重新打开这个会话，再选一本")
+        elif use_default_catalog == "1":
+            chosen = catalogs.pick_catalog(catalogs.list_catalogs(prod), lead)[0]
+        if chosen:
+            cat_p = catalogs.catalog_path(chosen)
             if cat_p is not None:
-                cname = prod.get("catalog_pdf_name") or cat_p.name
+                cname = chosen["name"]
                 att_paths.append((cat_p, cname))
                 att_names.append(cname)
                 seen_att_names.add(cname.lower())

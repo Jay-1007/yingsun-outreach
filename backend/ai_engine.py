@@ -494,6 +494,19 @@ async def analyze_product_catalog_media(file_bytes: bytes, mime_type: str, filen
     return await call_gemini_parts_json(parts, temperature=0.3, thinking_level="high")
 
 
+async def detect_catalog_language(file_bytes: bytes) -> str:
+    """看一眼图册，返回正文的主要语言（中文名称），看不出时返回空"""
+    if len(file_bytes) > 19 * 1024 * 1024:
+        raise ValueError("图册超过 19MB，AI 看不了")
+    parts = [
+        {"inlineData": {"mimeType": "application/pdf", "data": base64.b64encode(file_bytes).decode("ascii")}},
+        {"text": '这是一份产品图册。请判断里面给客户看的说明文字主要用哪种语言写，忽略品牌名、型号和单位。'
+                 '有多种语言对照时，选最主要的非中文语言。严格返回 JSON：{"language": "语言的中文名称，例如 西班牙语；没有文字就留空"}'},
+    ]
+    res = await call_gemini_parts_json(parts, temperature=0.0, thinking_level="low", skip_rate_limit=True)
+    return str(res.get("language") or "").strip()
+
+
 async def analyze_own_website(website_url: str) -> Dict[str, Any]:
     """一键抓取我方自己的独立站官网（如 www.yingsunplastics.com），自动生成产品卖点档案"""
     info = await scrape_company_website(website_url)

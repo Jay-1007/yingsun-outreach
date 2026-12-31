@@ -72,7 +72,7 @@ from .config import (
     workspace_context,
 )
 from .crypto_store import encrypt_secret, is_masked_placeholder
-from .customs import parse_customs_file
+from .customs import company_key, is_table_contact, parse_customs_file, table_contact_note
 from .database import (
     add_log,
     check_already_contacted_before_send,
@@ -1730,12 +1730,13 @@ async def api_start_search_task(req: TaskStartReq):
         # 若新任务锁定了单一国家（如沙特阿拉伯），自动暂缓数据库里其他国家遗留的待发第1封队列（如历史巴西线索），彻底杜绝混发与撞客！
         if pinned_country:
             q_rows = conn.execute(
-                "SELECT id, country FROM leads WHERE product_id = ? AND status = 'queued'",
+                "SELECT id, country, email, raw_snippet FROM leads WHERE product_id = ? AND status = 'queued'",
                 (prod["id"],),
             ).fetchall()
             other_ids = [
                 r["id"] for r in q_rows
                 if (r["country"] or "").strip() and not is_country_matching_target(r["country"], pinned_country)
+                and not is_table_contact(dict(r))  # 用户自己上传的名单照常发
             ]
             for oid in other_ids:
                 conn.execute("UPDATE leads SET status = 'standby_b' WHERE id = ?", (oid,))
@@ -1797,13 +1798,28 @@ async def api_upload_customs(file: UploadFile = File(...)):
     prod = get_active_product()
     records = parsed.get("records") or []
     if not records:
-        raise HTTPException(400, "表格中未识别到有效公司记录")
+        raise HTTPException(400, "表格里没有找到公司名称，请检查有没有「公司」或「Company」这一列")
 
-    dup_flags = [
-        (rec["pre_filtered"] != "1")
-        and is_domain_or_company_duplicate(rec.get("domain") or "", rec["company_name"], int(prod["id"]))
-        for rec in records
-    ]
+    # 以前上传时领英链接被误当成官网而淘汰、从没发过信的客户：重新上传就接着处理，不算重复
+    with get_conn() as conn:
+        redo = {
+            company_key(r["company_name"]): int(r["id"])
+            for r in conn.execute(
+                "SELECT id, company_name FROM leads WHERE product_id = ? AND source = 'customs_excel' AND status = 'filtered' "
+                "AND grade_reason LIKE '第三方平台%' AND COALESCE(last_sent_at, '') = ''",
+                (prod["id"],),
+            ).fetchall()
+        }
+
+    def _is_dup(rec: Dict[str, Any]) -> bool:
+        if rec["pre_filtered"] == "1":
+            return False
+        fresh = bool(rec["email"]) or company_key(rec["company_name"]) in redo
+        return is_domain_or_company_duplicate(
+            rec.get("domain") or "", rec["company_name"], int(prod["id"]), skip_never_contacted=fresh
+        )
+
+    dup_flags = [_is_dup(rec) for rec in records]
 
     with get_conn() as conn:
         cur = conn.execute(
@@ -1865,33 +1881,51 @@ async def api_upload_customs(file: UploadFile = File(...)):
                 continue
 
             init_status = "discovered" if dom else "customs_need_web"
-            conn.execute(
-                """
-                INSERT INTO leads (
-                    product_id, batch_id, company_name, domain, website, email,
-                    country, source, raw_snippet, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'customs_excel', ?, ?, ?)
-                """,
-                (
-                    prod["id"],
-                    batch_id,
-                    rec["company_name"],
-                    dom,
-                    rec["website"],
-                    rec["email"],
-                    rec["country"],
-                    f"海关原表商品: {rec['goods_desc']}" if rec["goods_desc"] else "海关老数据导入",
-                    init_status,
-                    now_str(),
-                ),
+            goods = f"表格里的商品: {rec['goods_desc']}" if rec["goods_desc"] else ""
+            old_id = redo.pop(company_key(rec["company_name"]), 0)
+            fields = (
+                prod["id"],
+                batch_id,
+                rec["company_name"],
+                dom,
+                rec["website"],
+                rec["email"],
+                rec["email_role"],
+                rec["contact_person"],
+                rec["country"],
+                " | ".join(x for x in (table_contact_note(rec), goods) if x) or "表格导入",
+                init_status,
+                now_str(),
             )
+            if old_id:
+                conn.execute(
+                    """
+                    UPDATE leads SET
+                        product_id = ?, batch_id = ?, company_name = ?, domain = ?, website = ?, email = ?, email_role = ?,
+                        contact_person = ?, country = ?, raw_snippet = ?, status = ?, created_at = ?,
+                        grade = 'PENDING', grade_reason = '', fail_count = 0, retry_after = ''
+                    WHERE id = ?
+                    """,
+                    (*fields, old_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO leads (
+                        product_id, batch_id, company_name, domain, website, email, email_role, contact_person,
+                        country, raw_snippet, status, created_at, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'customs_excel')
+                    """,
+                    fields,
+                )
             added_to_pipeline += 1
 
     update_settings({"autopilot_enabled": "1"})
     worker.sync_sleep_prevention()
     add_log(
         "海关导入",
-        f"《{fname}》共 {parsed['total_rows']} 行，去重后 {parsed['unique_count']} 家，去掉货代 {parsed['skipped_logistics']} 家，{added_to_pipeline} 家开始联网核实",
+        f"《{fname}》共 {parsed['total_rows']} 行，去重后 {parsed['unique_count']} 家，其中 {parsed['contact_count']} 家自带联系人邮箱，"
+        f"去掉货代 {parsed['skipped_logistics']} 家，{added_to_pipeline} 家开始核实",
         "success",
     )
     return {"ok": True, "batch_id": batch_id, "added": added_to_pipeline, "summary": parsed}

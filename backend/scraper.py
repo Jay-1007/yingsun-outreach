@@ -24,6 +24,7 @@ PLATFORM_BLOCKLIST = {
     "freshdi.com", "globalimporter.net", "go4worldbusiness.com", "tradekey.com", "tradeindia.com",
     "exportersindia.com", "tradewheel.com", "ecplaza.net", "hktdc.com", "cantonfair.org.cn",
     "diytrade.com", "yellowpages.com", "dnb.com", "zoominfo.com", "crunchbase.com",
+    "rocketreach.co", "apollo.io", "hunter.io", "lusha.com", "signalhire.com", "contactout.com", "lnkd.in", "linktr.ee",
     "volza.com", "panjiva.com", "importgenius.com", "zauba.com", "tradeatlas.com", "noon.com",
     "empik.com", "ceneo.pl", "olx.pl", "morele.net", "castorama.pl", "leroymerlin.pl", "obi.pl", "allegro.com",
 }
@@ -261,7 +262,8 @@ CONTACT_LINK_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12}")
+# 限定长度并只从词头开始找：有的网页夹着几十万字符的长串，不加限制会反复回溯几分钟，把所有账号一起卡住
+EMAIL_REGEX = re.compile(r"(?<![a-zA-Z0-9._%+\-])[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,190}\.[a-zA-Z]{2,12}")
 PHONE_REGEX = re.compile(r"(?:\+\d{1,3}[\s.\-]?)?(?:\(?\d{2,4}\)?[\s.\-]?)?\d{3,4}[\s.\-]?\d{3,5}")
 WHATSAPP_LINK_REGEX = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send\?phone=)(\+?\d{7,15})", re.IGNORECASE)
 
@@ -535,7 +537,7 @@ def clean_and_rank_emails(raw_emails: List[str], site_domain: str = "") -> List[
 
 def extract_emails_from_html(html: str) -> List[str]:
     # 先还原常见防爬混淆写法，如 info [at] domain.de / info(at)domain.de
-    normalized = re.sub(r"\s*[\[\(]\s*at\s*[\]\)]\s*", "@", html, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s{0,10}[\[\(]\s{0,10}at\s{0,10}[\]\)]\s{0,10}", "@", html, flags=re.IGNORECASE)
     found = list(EMAIL_REGEX.findall(normalized))
     for m in re.findall(r"mailto:([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12})", html, flags=re.IGNORECASE):
         found.append(m)

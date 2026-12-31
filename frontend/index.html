@@ -981,7 +981,7 @@
       <section id="page-customs" class="page-view">
         <div class="wrap">
           <div class="page-bar">
-            <p class="hint">上传海关提单表格，系统会去掉货代，找到买家现在的官网和邮箱，评级后排队发信。</p>
+            <p class="hint">海关提单、领英客户名单都能上传。有邮箱的直接背调写信，没有的先去找官网和邮箱。</p>
             <div>
               <input id="customsFileInput" type="file" accept=".xlsx,.xlsm,.csv" style="display:none;" onchange="uploadCustomsExcel(this)" />
               <button id="btnUploadCustoms" class="btn btn-primary" onclick="document.getElementById('customsFileInput').click()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>上传 Excel 或 CSV</span></button>
@@ -1786,6 +1786,8 @@
         : (cachedOverview && cachedOverview.autopilot_enabled ? 8000 : 15000);
       _overviewTimer = setTimeout(async () => {
         await refreshOverview(false);
+        // 停在海关数据页、还有客户没处理完时，跟着刷新进度
+        if (window._customsBusy && !document.hidden && document.getElementById('page-customs').classList.contains('active')) loadCustomsData();
         scheduleOverviewPolling();
       }, nextMs);
     }
@@ -2179,7 +2181,9 @@
         const data = await uploadWithProgress('/api/customs/upload', fd, {
           onProgress: (sent, total) => { label.textContent = sent >= total ? '正在读取表格并去重…' : `正在上传 ${uploadPercentText(sent, total)}`; }
         }).promise;
-        showToast(`已导入，${data.added} 家买家正在联网核实`);
+        const sum = data.summary || {};
+        const skipped = Math.max(0, (sum.unique_count || 0) - (sum.skipped_logistics || 0) - data.added);
+        showToast(`已导入 ${data.added} 家` + (sum.contact_count ? `，${sum.contact_count} 家自带联系人邮箱` : '') + (skipped ? `，${skipped} 家以前有过，已跳过` : ''));
         loadCustomsData();
         refreshOverview();
       } catch (e) {
@@ -2200,12 +2204,14 @@
           document.getElementById('cbEmails').textContent = b.valid_email_count;
           document.getElementById('cbGradeA').textContent = b.grade_a_count;
         }
+        window._customsBusy = (data.leads || []).some(l => ['customs_need_web', 'discovered', 'scraped'].includes(l.status));
         const tbody = document.getElementById('customsTableBody');
         if (!data.leads || data.leads.length === 0) return;
         tbody.innerHTML = data.leads.map(l => {
-          let tagHtml = '<span class="pill-amber">正在核验</span>';
-          if (l.grade === 'A') tagHtml = '<b class="pill-green">A 级，已排队发信</b>';
-          else if (l.grade === 'B') tagHtml = '<b>B 级备选</b>';
+          let tagHtml = `<span class="pill-amber">${{ customs_need_web: '正在找官网', scraped: '等 AI 写信' }[l.status] || '正在背调'}</span>`;
+          const step = l.status === 'queued' ? '信已写好，等待发送' : (statusLabelMap[l.status] || '');
+          if (l.grade === 'A') tagHtml = `<b class="pill-green">A 级，${step}</b>`;
+          else if (l.grade === 'B') tagHtml = `<b>B 级，${step}</b>`;
           else if (l.status === 'filtered') tagHtml = '<span class="hint" style="display:inline;">已淘汰</span>';
           return `<tr>
             <td><b>${escapeHtml(l.company_name)}</b></td>

@@ -28,6 +28,7 @@ from .ai_engine import (
 )
 from .auth import list_active_workspace_ids
 from .config import get_current_workspace, is_cloud_mode, workspace_context
+from .customs import is_table_contact
 from .database import (
     SECOND_LEVEL_LABELS,
     add_log,
@@ -83,6 +84,7 @@ from .scraper import (
     lookup_website_for_customs_company,
     scrape_company_website,
     serper_google_search,
+    verify_email_mx,
 )
 
 
@@ -101,6 +103,15 @@ def _extract_target_limit_from_prompt(prompt_text: str) -> int:
     if any_matches:
         return max(1, min(2000, int(any_matches[-1])))
     return 0
+
+
+def _count_customs_filtered(conn: sqlite3.Connection, batch_id: int) -> None:
+    """表格导入的客户被淘汰时，计入这一批的进度"""
+    if batch_id > 0:
+        conn.execute(
+            "UPDATE customs_batches SET processed_count = processed_count + 1, filtered_invalid = filtered_invalid + 1 WHERE id = ?",
+            (batch_id,),
+        )
 
 
 def _company_mail_domain(domain: str) -> str:
@@ -929,6 +940,25 @@ class AutopilotWorker:
             )
         return True
 
+    async def _research_by_search(self, lead: Dict[str, Any], site_text: str) -> str:
+        """名单客户的官网打不开或没几个字时，用搜索结果里的公司介绍做背调；搜不到就原样返回，不影响写信"""
+        serper_key = self._usable_serper_key()
+        if not serper_key:
+            return site_text
+        self.current_stage = f"正在查 {lead['company_name']} 的资料"
+        try:
+            items = await serper_google_search(
+                f"{lead['company_name']} {lead.get('domain') or ''} {lead.get('country') or ''}".strip(),
+                api_key=serper_key, mode="google_web", gl=get_country_profile(lead.get("country") or "").get("gl", "us"), hl="en", num=10,
+            )
+        except SerperAccountError as exc:
+            self._block_serper(str(exc))
+            return site_text
+        except Exception:
+            return site_text
+        found = [f"{it.get('company_name', '')}：{it.get('snippet', '')}" for it in items if it.get("snippet")][:6]
+        return "\n".join([site_text, "[官网内容太少，以下是搜索到的公司介绍]", *found]).strip() if found else site_text
+
     async def _step_scrape_one_lead(self) -> bool:
         lead = self._next_lead("discovered")
         if not lead:
@@ -952,9 +982,12 @@ class AutopilotWorker:
                     "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = '第三方平台或黄页目录站，自动跳过' WHERE id = ?",
                     (lead["id"],),
                 )
+                _count_customs_filtered(conn, batch_id)
             return True
 
-        other_cctld_country = is_conflicting_country_cctld(
+        # 名单里给了具体联系人：公司和邮箱都是用户自己选定的，不按域名国别和关键词提前淘汰，交给 AI 背调
+        from_table = is_table_contact(lead)
+        other_cctld_country = None if from_table else is_conflicting_country_cctld(
             lead.get("website") or lead.get("domain") or "", lead.get("country") or ""
         )
         if other_cctld_country:
@@ -963,9 +996,10 @@ class AutopilotWorker:
                     "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
                     (f"域名归属{other_cctld_country}，非本次目标国（{lead.get('country')}）本土企业，0 Token 跳过", lead["id"]),
                 )
+                _count_customs_filtered(conn, batch_id)
             return True
 
-        seo_hit = is_exporter_seo_article_or_competitor(
+        seo_hit = None if from_table else is_exporter_seo_article_or_competitor(
             lead.get("website") or "", lead.get("company_name") or "", lead.get("raw_snippet") or ""
         )
         if seo_hit:
@@ -974,10 +1008,14 @@ class AutopilotWorker:
                     "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
                     (f"硬过滤拦截（{seo_hit}），0 Token 直接淘汰", lead["id"]),
                 )
+                _count_customs_filtered(conn, batch_id)
             return True
 
         info = await scrape_company_website(lead.get("website") or lead.get("domain"))
-        if not info.get("reachable"):
+        # 名单联系人的邮箱收不了信时，按普通客户处理：到官网和全网另找
+        from_table = from_table and await asyncio.to_thread(verify_email_mx, lead["email"])
+        # 大型零售商的官网常拒绝机器访问；已经有联系人邮箱，就不必因此放弃
+        if not info.get("reachable") and not from_table:
             with get_conn() as conn:
                 conn.execute(
                     "UPDATE leads SET status = 'filtered', grade = 'C', grade_reason = ? WHERE id = ?",
@@ -991,7 +1029,7 @@ class AutopilotWorker:
             return True
 
         combined_signal_text = f"{lead.get('company_name', '')} {lead.get('raw_snippet', '')} {info.get('summary_text', '')}"
-        comp_hit = check_chinese_competitor_signals(
+        comp_hit = None if is_table_contact(lead) else check_chinese_competitor_signals(
             combined_signal_text,
             product.get("exclude_keywords", ""),
             phone_whatsapp=info.get("phone_whatsapp") or lead.get("phone_whatsapp") or "",
@@ -1029,11 +1067,17 @@ class AutopilotWorker:
         best_email = info.get("best_email") or lead.get("email") or ""
         best_role = info.get("best_role", "general")
         all_emails_list = list(info.get("all_emails") or [])
+        if from_table:
+            best_email = lead["email"]
+            best_role = lead.get("email_role") or "colleague"
+            all_emails_list = [best_email] + [e for e in all_emails_list if e != best_email]
+            if len(info.get("summary_text") or "") < 300:
+                info["summary_text"] = await self._research_by_search(lead, info.get("summary_text") or "")
 
         # 全网猎头补刀：仅对已通过初筛的对口潜力买家，在官网未找到邮箱或未找到一手『采购/进口/老板 (buyer)』邮箱时，再去 Google 补搜一次！
         serper_key = self._usable_serper_key()
         hunt_blocked = not serper_key and bool(get_setting("serper_api_key", "").strip())
-        if (not best_email or best_role != "buyer") and serper_key and lead.get("domain"):
+        if not from_table and (not best_email or best_role != "buyer") and serper_key and lead.get("domain"):
             prof = get_country_profile(lead.get("country") or "")
             self.current_stage = f"正在查找采购邮箱：@{lead['domain']}"
             try:
@@ -1098,7 +1142,7 @@ class AutopilotWorker:
                     all_emails = ?,
                     mx_valid = 1,
                     phone_whatsapp = COALESCE(NULLIF(?, ''), phone_whatsapp),
-                    contact_person = ?,
+                    contact_person = COALESCE(NULLIF(?, ''), contact_person),
                     status = 'scraped', fail_count = 0, retry_after = ''
                 WHERE id = ?
                 """,
@@ -1108,7 +1152,7 @@ class AutopilotWorker:
                     best_role,
                     json.dumps(all_emails_list or [best_email], ensure_ascii=False),
                     info.get("phone_whatsapp", ""),
-                    info.get("contact_person", ""),
+                    (lead.get("contact_person") if from_table else info.get("contact_person")) or "",
                     lead["id"],
                 ),
             )
@@ -1226,7 +1270,11 @@ class AutopilotWorker:
         ai_country = (ai_res.get("country") or "").strip()
 
         # 硬核跨国跑偏拦截：若线索已有明确目标国（如沙特阿拉伯），但背调发现实际为中国/印度/土耳其/阿联酋/美国公司，直接一票否决淘汰！
-        if grade in ("A", "B") and expected_country and ai_country and not is_country_matching_target(ai_country, expected_country):
+        # 名单里的联系人是用户自己选定的，公司总部在别国也照常开发
+        if (
+            grade in ("A", "B") and expected_country and ai_country
+            and not is_table_contact(lead) and not is_country_matching_target(ai_country, expected_country)
+        ):
             grade = "C"
             raw_score = min(raw_score, 20)
             reason_txt = f"【跨国自动拦截】识别企业位于 {ai_country}，非指令目标国（{expected_country}）本土买家 · {reason_txt}"
@@ -1256,6 +1304,8 @@ class AutopilotWorker:
 
         batch_id = int(lead.get("batch_id") or 0)
         country_cn = ai_country or expected_country or ""
+        if is_table_contact(lead) and expected_country:
+            country_cn = expected_country  # 总部可能在别国，发信时间要跟着联系人所在国走
         # 如实记录 AI 根据该客户官网/联系人实际选用的写信语言（如 英语 或 阿拉伯语/波兰语），确保后续回信与翻译 100% 对应！
         lang_name = (ai_res.get("language") or "").strip() or expected_lang or (lead.get("language") or "")
         angle = ai_res.get("outreach_angle") or ("referral_ask" if lead.get("email_role") != "buyer" else "direct_pitch")
@@ -1458,7 +1508,7 @@ class AutopilotWorker:
                 guard_reason = f"官方政府/司法/机构网站硬拦截（{off_dom_reason}）"
             elif ql_country == "中国" or ql_dom.endswith(".cn") or ql_email.endswith(".cn"):
                 guard_reason = "检测到中国本土企业/域名，发信前硬拦截"
-            elif ql_country and is_conflicting_country_cctld(ql_dom or ql_email.split("@")[-1], ql_country):
+            elif not is_table_contact(ql) and ql_country and is_conflicting_country_cctld(ql_dom or ql_email.split("@")[-1], ql_country):
                 guard_reason = f"域名后缀与目标国家（{ql_country}）冲突，发信前硬拦截"
             elif not verify_outreach_language_match(
                 ql.get("language") or "", ql.get("body_foreign") or "", ql.get("language") or "", allow_english=True
@@ -1474,7 +1524,8 @@ class AutopilotWorker:
                 continue
 
             # 单国任务发信硬隔离：当前锁定发【active_target_country】时，自动跳过并暂缓其他国家（如历史遗留的巴西）待发客户，防止与同事撞客！
-            if active_target_country and ql_country and not is_country_matching_target(ql_country, active_target_country):
+            # 用户自己上传的名单联系人不受搜客锁定的国家限制
+            if active_target_country and ql_country and not is_table_contact(ql) and not is_country_matching_target(ql_country, active_target_country):
                 with get_conn() as conn:
                     conn.execute(
                         "UPDATE leads SET status = 'standby_b' WHERE id = ? AND status = 'queued'",

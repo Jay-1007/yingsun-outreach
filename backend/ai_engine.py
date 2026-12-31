@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .config import COUNTRY_PROFILES, get_data_dir
+from .customs import is_table_contact
 from .database import add_log, get_setting, update_settings
 from .net_helper import format_net_exception, smart_http_request
 from .scraper import scrape_company_website
@@ -812,8 +813,12 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
     prof_target = get_country_profile(target_country)
     expected_lang = (lead.get("language") or prof_target.get("lang") or "").strip()
     site_lang_hint = detect_site_language_hint(lead.get("site_summary") or "", lead.get("raw_snippet") or "", expected_lang)
+    from_table = is_table_contact(lead)
     country_strict_clause = (
-        f"\n- 【🚨 跨国跑偏一票否决（铁律）】：本次任务严格限定仅开发【{target_country}】本土企业！"
+        "\n- 【名单客户】：这家公司和联系人由我方人工选定，请认真背调并写好开发信。总部在别国、官网抓不到内容、不确定对方职位，都不能作为淘汰理由；"
+        "只有确实是生产出口同行、政府机构、物流货代，或主营与我方产品毫无关系时才评 C。零售连锁、超市、家居百货、厨具和礼品商都算对口。country 如实填写即可。"
+        if from_table
+        else f"\n- 【🚨 跨国跑偏一票否决（铁律）】：本次任务严格限定仅开发【{target_country}】本土企业！"
         f"请仔细核对网站地址、电话区号、域名后缀与公司简介：如果该企业实际总部位于其他国家（例如中国、印度、土耳其、阿联酋、美国、英国等非【{target_country}】本土企业），哪怕它自称“产品出口或业务覆盖{target_country}/中东”，也必须无条件评为 \"C\" 级淘汰（并在 country 字段如实填其真实所在国如 中国/印度/阿联酋/美国）！"
         if target_country
         else ""
@@ -842,7 +847,7 @@ async def evaluate_and_write_outreach(lead: Dict[str, Any], product: Dict[str, A
 - 目标国家要求：{target_country or '请根据网站内容和域名后缀识别'}
 - 所在国参考母语：{expected_lang or '当地母语'}（请结合下方官网实际语言与联系人背景，在当地母语与英语之间智能选最对口的一种）
 - 线索来源：{lead.get('source')} | 摘要：{lead.get('raw_snippet')}
-- 官网负责人姓名：{contact_person or '未知'}
+- {'收件人姓名（邮箱就是此人的，开头请自然称呼其名字）' if from_table and contact_person else '官网负责人姓名'}：{contact_person or '未知'}
 - 目标联系邮箱：{email} （初步角色：{email_role}）
 - 官网抓取正文摘要：
 {lead.get('site_summary') or '（请结合公司名与摘要判断）'}

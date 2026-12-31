@@ -1,10 +1,13 @@
 {
-  "version": "1.8.3",
+  "version": "1.8.4",
   "platform": "windows-x64",
   "build_date": "2026-12-31",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
+    "可以上传领英客户名单：直接用表格里的邮箱，做完背调就写开发信",
+    "表格里的国家写英文也能认出来，不会再误淘汰",
+    "修复读取个别官网时整个软件变卡几分钟的问题",
     "产品图册可以按语言传多本，回复客户时按客户的语言自动选，也可以手动换",
     "上传图册不会再自动改掉已填好的品类和卖点，需要时点「读取图册」",
     "上传附件时显示真实进度，可以取消，没传上可以重试；上传图册、海关表格和数据包也显示百分比",
@@ -18,22 +21,22 @@
   ],
   "files_sha256": {
     "backend/__init__.py": "435fc5517a05db03db5da01ddd7c418308b1de7ed8671502c3014f2675466413",
-    "backend/ai_engine.py": "78158ba5a7e279bcaf33e7ed15e807b67f71d68eb13e6c0ab65815c19b2106fc",
+    "backend/ai_engine.py": "0a894681984d3f8426668c298a979b0d58c04533b9252550acc6c2e7123b0379",
     "backend/auth.py": "4f7b0b07b55627d9adb5825b4b2b9d7db77a13a7d2cea2e9abfd03847fef1613",
     "backend/catalogs.py": "5e1ece0ec9e85167dc9f0eb027082e0ef8022b59b5d0b9858865f55646331c39",
     "backend/config.py": "0716897eab9750d166a8955d9a99be770cba67e542bd0cd6693606156b9f2c0f",
     "backend/crypto_store.py": "41174a67e6d62b92f1417434772f0a6e7d82ac6c4b564646f8dec73528a6a051",
-    "backend/customs.py": "5c7c0608de3f2fe015c9d3fde9df2ea84ef4f38d06f4b8d8870ff209250cb6a5",
-    "backend/database.py": "01e6874a6f071e65785afad464abd8de3c951f424246580a7af6ca08a1682266",
+    "backend/customs.py": "384b9ae74cae52605aa4f34f6ac8d8d79f9661a61340b4c8fa80902cc2c66a70",
+    "backend/database.py": "f252c66db5f4b8a334a02d2d27866848933176346fb6417d3c87ac5549799066",
     "backend/mailer.py": "8a97cb9bf2be2af4fda84a89d214b9eb2f66d0708651ebd3c894f3f7ca523546",
-    "backend/main.py": "86c9977f89043976f0d08f4533b7b4b14e10cb7a63894109378f92bd886bf025",
+    "backend/main.py": "95ede7a68eeb78355adceef0eeba8bd67546dfc849583f62261d5dddd5390110",
     "backend/migration.py": "69323efef73c38f50e23301f0cc4bfc737e7d357f1510763e03e41cb6bd00c24",
     "backend/net_helper.py": "2ee0c9ca2e532b3d88c5c89803ba83a2a2c5c511a9fc8c1707158d30fce41607",
-    "backend/scraper.py": "98d70ca14c9db08e6389e4d8dbeb88b649493ea842603c027b29333aed621de2",
+    "backend/scraper.py": "b53b23eea664adb660fca5a899ca5abf7abdb5ff61c1a077ef2f01cbcd5b7157",
     "backend/updater.py": "854d7a608eb242b676f30a1e7c5f4067b92ddac3ac812fc22961a8ae6194c2f0",
-    "backend/worker.py": "630f4eedd7c7f8391dd435d1cc3aaab5cfd4e718069bbdfa65469539cd3d089a",
+    "backend/worker.py": "c87bcace09dc45696974ee3ec38dd17b77242c642eec32de9c6feb311be87f7f",
     "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
     "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
-    "frontend/index.html": "199b05da30ca6e60a1876098705e9a43184b409aedeb9b5e66093301eceea930"
+    "frontend/index.html": "8da44e2df6a4140a33ed98bec215d1cfd2b135eae76cb49564f4074152fa66f2"
   }
 }

@@ -583,7 +583,16 @@ def is_corporate_email_duplicate(email_addr: str, product_id: int, exclude_lead_
     return None
 
 
-def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_id: int = 0) -> bool:
+# 从没发过信的旧记录：当时没找到邮箱，或表格里的领英链接被误当成官网而淘汰
+_NEVER_CONTACTED_SQL = (
+    " AND NOT (status = 'filtered' AND COALESCE(last_sent_at, '') = '' AND (COALESCE(email, '') = ''"
+    " OR (source = 'customs_excel' AND grade_reason LIKE '第三方平台%')))"
+)
+
+
+def is_domain_or_company_duplicate(
+    domain: str, company_name: str = "", product_id: int = 0, skip_never_contacted: bool = False
+) -> bool:
     clean_dom = (domain or "").strip().lower()
     reg_dom = extract_registrable_domain(clean_dom)
     clean_name = (company_name or "").strip().lower()
@@ -592,23 +601,24 @@ def is_domain_or_company_duplicate(domain: str, company_name: str = "", product_
     if plain_title in _GENERIC_PAGE_TITLES:
         clean_name = norm_name = ""
 
+    extra = _NEVER_CONTACTED_SQL if skip_never_contacted else ""
     with get_conn() as conn:
         if clean_dom:
             row = conn.execute(
-                "SELECT id FROM leads WHERE lower(domain) = ? OR lower(domain) = ? OR lower(domain) LIKE ? LIMIT 1",
+                f"SELECT id FROM leads WHERE (lower(domain) = ? OR lower(domain) = ? OR lower(domain) LIKE ?){extra} LIMIT 1",
                 (clean_dom, reg_dom, f"%.{reg_dom}"),
             ).fetchone()
             if row:
                 return True
         if clean_name and len(clean_name) >= 5:
             row = conn.execute(
-                "SELECT id FROM leads WHERE lower(company_name) = ? LIMIT 1", (clean_name,)
+                f"SELECT id FROM leads WHERE lower(company_name) = ?{extra} LIMIT 1", (clean_name,)
             ).fetchone()
             if row:
                 return True
         if norm_name and len(norm_name) >= 6:
             cand_rows = conn.execute(
-                "SELECT company_name FROM leads WHERE company_name != ''"
+                f"SELECT company_name FROM leads WHERE company_name != ''{extra}"
             ).fetchall()
             for cr in cand_rows:
                 if _normalize_company_key(cr["company_name"]) == norm_name:

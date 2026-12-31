@@ -1415,9 +1415,12 @@ class AutopilotWorker:
                     """,
                     (today_s,),
                 ).fetchone()["c"]
+                # 定了以后才发的新客户不占今天的名额；发送失败、过会儿重试的（fail_count > 0）仍算在排队
                 has_queued_new = (
                     conn.execute(
-                        "SELECT 1 FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' LIMIT 1"
+                        "SELECT 1 FROM leads WHERE status = 'queued' AND email != '' AND body_foreign != '' "
+                        "AND (COALESCE(retry_after, '') <= ? OR COALESCE(fail_count, 0) > 0) LIMIT 1",
+                        (now_s,),
                     ).fetchone()
                     is not None
                 )

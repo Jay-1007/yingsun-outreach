@@ -1,10 +1,11 @@
 {
-  "version": "1.8.4",
+  "version": "1.8.5",
   "platform": "windows-x64",
   "build_date": "2026-12-31",
   "app_name": "智拓AI",
   "download_zip_url": "https://github.com/Jay-1007/yingsun-outreach/archive/refs/heads/main.zip",
   "changelog": [
+    "有新客户的信定在以后发时，老客户的自动跟进照常发，不再积压",
     "可以上传领英客户名单：直接用表格里的邮箱，做完背调就写开发信",
     "表格里的国家写英文也能认出来，不会再误淘汰",
     "修复读取个别官网时整个软件变卡几分钟的问题",
@@ -34,7 +35,7 @@
     "backend/net_helper.py": "2ee0c9ca2e532b3d88c5c89803ba83a2a2c5c511a9fc8c1707158d30fce41607",
     "backend/scraper.py": "b53b23eea664adb660fca5a899ca5abf7abdb5ff61c1a077ef2f01cbcd5b7157",
     "backend/updater.py": "854d7a608eb242b676f30a1e7c5f4067b92ddac3ac812fc22961a8ae6194c2f0",
-    "backend/worker.py": "c87bcace09dc45696974ee3ec38dd17b77242c642eec32de9c6feb311be87f7f",
+    "backend/worker.py": "10660ac7b9b2138b83cbad48664893c9ac4867b7ee9f52ca290f4cd26d353445",
     "frontend/favicon.ico": "83765a1a882ca9c0f90f6dca7249c42e8fa587f4994709f36c85e54a489b6c62",
     "frontend/icon.png": "848e136404f3779eb66d4d526e684a1416f510138142caa204d8f35bdc35fd13",
     "frontend/index.html": "8da44e2df6a4140a33ed98bec215d1cfd2b135eae76cb49564f4074152fa66f2"
